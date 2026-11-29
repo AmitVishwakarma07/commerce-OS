@@ -1,6 +1,6 @@
 # CommerceOS
 
-CommerceOS is a portfolio project for commerce operations and intelligence. It is a modular monolith with a FastAPI backend, SQLAlchemy/PostgreSQL persistence, and a React/TypeScript frontend. It ships with deterministic synthetic data and supports owner-managed product, sales, and inventory CSV imports. Its bounded Commerce Analyst can optionally use an OpenAI model to explain results from read-only analytics tools. There is no external commerce integration.
+CommerceOS is a portfolio project for commerce operations and intelligence. It is a modular monolith with a FastAPI backend, SQLAlchemy/PostgreSQL persistence, and a React/TypeScript frontend. It supports native email/password accounts, OIDC sign-in, isolated workspaces, product/sales/inventory CSV imports, and a bounded Commerce Analyst that can optionally explain results from read-only analytics tools. It does not yet connect to external commerce platforms.
 
 See [the architecture guide](docs/architecture.md) for the current MVP boundaries, module responsibilities, data rules, AI safety limits, and deferred roadmap.
 
@@ -12,6 +12,7 @@ Requires Python 3.13, Node.js 20.19+ (or 22.12+), and npm. In PowerShell, from t
     .\.venv\Scripts\Activate.ps1
     pip install -e ".[dev]"
     Copy-Item .env.example .env
+    # For Vite, set COMMERCEOS_APP_BASE_URL to the exact frontend origin (e.g. http://localhost:5173).
     alembic upgrade head
     python -m commerceos.seed
     uvicorn commerceos.main:app --app-dir backend --reload --host 127.0.0.1
@@ -37,17 +38,17 @@ In PowerShell, from the repository root:
     docker compose up --build -d
     docker compose exec api python -m commerceos.seed
 
-Open `http://127.0.0.1:8080`; API docs are at `http://127.0.0.1:8000/docs`. Compose applies Alembic migrations before starting the API. The seed command is separate and idempotent. Set OIDC values in `.env` before building the frontend if you want to try browser sign-in; changing VITE OIDC values requires rebuilding the frontend image.
+Open `http://127.0.0.1:8080`; API docs are at `http://127.0.0.1:8000/docs`. Compose applies Alembic migrations before starting the API. The seed command is separate and idempotent. In the local stack, `VITE_DEMO_MODE=true` exposes the button for the seeded demo workspace; set it to `false` for production builds. Set OIDC values in `.env` before building the frontend if you want to try browser sign-in; changing VITE values requires rebuilding the frontend image.
 
 The container excludes the optional OpenAI SDK by default. To use the analyst with Compose, set `COMMERCEOS_DOCKER_ENABLE_AI=true` and `COMMERCEOS_OPENAI_API_KEY` in `.env`, then rebuild with `docker compose up --build -d`.
 
 `docker compose down` stops the stack and keeps the database volume. `docker compose down --volumes` also deletes the local PostgreSQL data. The sample database password and development identity are for local use; configure real credentials and production OIDC before deploying outside localhost.
 
-The synthetic seed is deterministic and insert-once. It creates 90 days ending on 2025-03-31 by default; the dashboard reads available date coverage and selects the latest 30 days. Repeat seed runs detect the existing demo organization and do not duplicate or overwrite its data. Use `--end-date YYYY-MM-DD` and `--days N` against a fresh database to choose a different period.
+The synthetic seed is deterministic and insert-once. It creates 90 days ending today by default; the dashboard reads available date coverage and selects the latest 30 days. Repeat seed runs detect the existing demo organization and do not duplicate or overwrite its data. Use `--end-date YYYY-MM-DD` and `--days N` against a fresh database to choose another period. Seed data belongs to the `demo` workspace, which is labeled separately from user-created live workspaces.
 
 ## Phase 3: safe analytics tools
 
-The API exposes seven typed, read-only tools backed by the same deterministic analytics services as the dashboard. They are available to owner and analyst memberships. Each tool invocation that reaches the registry, including calls rejected for an unknown tool, invalid arguments, or role, writes a tenant-scoped audit record. Audit records contain validated arguments, a compact result summary, outcome, duration, and a stable error code; malformed or unknown tool requests do not store their raw arguments. Owners can list the latest audit records for their organization.
+The API exposes seven typed, read-only tools backed by the same deterministic analytics services as the dashboard. They are available to owner, admin, analyst, and viewer memberships. Each tool invocation that reaches the registry, including calls rejected for an unknown tool, invalid arguments, or role, writes a tenant-scoped audit record. Audit records contain validated arguments, a compact result summary, outcome, duration, and a stable error code; malformed or unknown tool requests do not store their raw arguments. Owners can list the latest audit records for their organization.
 
 - `GET /api/v1/assistant/tools` lists the caller's available tool definitions and JSON input schemas.
 - `POST /api/v1/assistant/tools/{tool_name}/invoke` runs one allowlisted tool. Provide an `arguments` object in the JSON body.
@@ -79,34 +80,35 @@ Profit analytics use each order line's cost snapshot at sale: gross profit is ne
 
 ## Phase 6: analyst evaluation
 
-Run `python -m commerceos.evaluation` from the repository root after the local database is migrated and seeded and the optional AI SDK/key are configured. It sends four fixed synthetic-data questions to the selected model and reports tool-selection accuracy, argument accuracy, and average duration. Running it makes live provider requests that may incur API charges; each case creates the normal agent and tool audit rows. The report does not grade prose or financial correctness, so review answers separately; the automated test suite uses a fake provider and never makes live model calls.
+Run `python -m commerceos.evaluation` from the repository root after the local database is migrated and seeded and the optional AI SDK/key are configured. It builds four questions from the latest available 30-day sales period and current inventory snapshot, then reports tool-selection accuracy, argument accuracy, and average duration. Running it makes live provider requests that may incur API charges; each case creates the normal agent and tool audit rows. The report does not grade prose or financial correctness, so review answers separately; the automated test suite uses a fake provider and never makes live model calls.
 
 ## Analytics API
 
 - `GET /healthz/live` and `GET /healthz/ready`
 - `GET /api/v1/analytics/coverage`
 - `GET /api/v1/analytics/sales?start_date=2025-03-01&end_date=2025-03-31`
+- `GET /api/v1/analytics/sales/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads a tenant-scoped sales line report for the selected local-date range. It includes order and product references, quantities, discounts, net sales, cost snapshots, and gross profit; spreadsheet formula-like text cells are escaped.
 - `GET /api/v1/analytics/sales/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/products/top?start_date=2025-03-01&end_date=2025-03-31&limit=5`
 - `GET /api/v1/analytics/inventory/health?as_of=2025-03-31&lookback_days=30`
 
-Net sales means line item price times quantity minus line discount for completed orders. Tax, shipping, refunds, and operating expenses are not modeled. Inventory availability is on-hand less reserved; days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Dates are UTC, and the seven-day low-stock threshold is included in the response.
+Net sales means line item price times quantity minus line discount for completed orders. Tax, shipping, refunds, and operating expenses are not modeled. Inventory availability is on-hand less reserved; days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Date boundaries and coverage use the organization's reporting time zone; stored timestamps remain UTC. Future-dated orders and inventory are excluded from reports, and sales CSV imports reject future orders.
 
-## Identity and tenant access
+## Identity, workspaces, and tenant access
 
-In `development`, the API uses the fixed `COMMERCEOS_DEVELOPMENT_USER` identity and resolves its role through the seeded membership for `COMMERCEOS_DEVELOPMENT_ORGANIZATION`. The frontend lists that identity's organization membership and sends the selected organization ID with each tenant-scoped request. This is for local use only; do not expose the development server to an untrusted network.
+In local development, the sign-in screen supports native email/password accounts and an explicit local demo option. New accounts complete workspace setup by creating an organization and its first store; new organizations are marked `live` and start empty. Synthetic seed data is marked `demo` and stays in its own organization. Account membership discovery only returns organizations owned by that account. The fixed `COMMERCEOS_DEVELOPMENT_USER` remains available for the local demo and is never a production identity.
 
-In `test` and `production`, API requests require an OIDC access token signed with RS256. Configure `COMMERCEOS_AUTH_ISSUER`, `COMMERCEOS_AUTH_AUDIENCE`, and `COMMERCEOS_AUTH_JWKS_URL` with the values for the API's identity provider; issuer and JWKS URLs must use HTTPS. Requests send `Authorization: Bearer <access-token>` and `X-Organization-ID: <organization-id>`. CommerceOS validates the token signature, issuer, audience, and expiry, then obtains the role from the matching database membership. The browser loads the caller's organization memberships from `GET /api/v1/identity/organizations`; roles and organization access claims in tokens are ignored. Missing authentication configuration leaves non-development API authentication unavailable (503).
+Native account passwords are validated and stored with scrypt hashes. CommerceOS issues opaque, revocable server-side sessions in HttpOnly, SameSite cookies and checks a separate CSRF token on writes. Session tokens are stored only as hashes. Password reset links expire after 30 minutes and are single-use. When SMTP is configured, registration requires email verification; production account registration also requires an HTTPS app URL, a 32-character session secret, and STARTTLS email delivery. Without SMTP, verification shortcuts and reset links are available only in development. Configure SMTP and session values in `.env` before exposing accounts beyond localhost.
 
-To enable browser sign-in, set the backend to `COMMERCEOS_ENVIRONMENT=production` and copy `frontend/.env.example` to `frontend/.env.local`; set `VITE_OIDC_AUTHORITY` and `VITE_OIDC_CLIENT_ID`. Register the frontend as a public OIDC client using Authorization Code with PKCE. Allow the redirect URI `http://localhost:5173/auth/callback` and post-logout URI `http://localhost:5173/`. Set `COMMERCEOS_AUTH_ISSUER` to the same issuer and set the API audience to match the access token's `aud` claim. If your provider supports the standard OAuth `resource` parameter, set `VITE_OIDC_API_RESOURCE` to the API resource identifier. Restart Vite after changing these values.
+For OIDC, set the backend issuer, audience, and JWKS URL and copy `frontend/.env.example` to `frontend/.env.local`; set `VITE_OIDC_AUTHORITY` and `VITE_OIDC_CLIENT_ID`. Register a public client using Authorization Code with PKCE. Allow the frontend callback URI and post-logout URI for the actual origin. CommerceOS validates the RS256 token, issuer, audience, and expiry, then obtains roles from organization membership; token role claims are ignored. Native accounts can be used alongside OIDC.
 
-The frontend stores OIDC user state in browser session storage and keeps the selected organization for that tab session. It does not contain a client secret. The browser client attempts silent token renewal through the configured provider; configure a supported refresh-token or browser-session flow, or users will need to sign in again when access tokens expire. Production deployment should serve the frontend and API from the same origin or place them behind a same-origin reverse proxy. The OIDC provider must allow browser-based discovery and token requests from the frontend origin. Organization membership provisioning is currently an operator-managed database task; self-service invitations and role administration are not implemented. No database migration is required for this identity milestone.
+The frontend keeps the selected organization for the current tab. Serve the frontend and API from the same origin or use a same-origin reverse proxy so cookie and CSRF protections apply as intended. OIDC browser discovery and token requests must be allowed for the frontend origin. Roles are owner, admin, analyst, and viewer: owners/admins can manage imports, all four roles can read analytics, and owner audit access remains owner-only. Team invitations and self-service role changes are not implemented.
 
-## Owner catalog and sales CSV imports
+## Catalog, sales, and inventory operations
 
-Owners can load a product catalog before sales. Product CSV uses these columns:
+Owners and admins can load a product catalog before sales. Product CSV uses these columns:
 
 ```csv
 sku,name,category,unit_cost
@@ -117,7 +119,7 @@ The preview shows new SKUs and existing SKUs that will be updated. Each SKU may 
 
 The product import API exposes `GET /api/v1/imports/products/history`, `POST /api/v1/imports/products/preview`, and `POST /api/v1/imports/products/commit`. The POST body is raw CSV with `Content-Type: text/csv`. Run `alembic upgrade head` to create the import audit tables before using these imports.
 
-Owners can import sales for a store in their organization from the dashboard. The import preview validates the complete file without writing orders. Commit revalidates the file, then creates all orders, lines, and an import audit record in one transaction. A failed validation or database conflict writes no sales rows. Recommitting the exact same file for the same store returns the prior result; it does not duplicate orders.
+Owners and admins can import sales for a store in their organization from the dashboard. The import preview validates the complete file without writing orders. Commit revalidates the file, then creates all orders, lines, and an import audit record in one transaction. A failed validation or database conflict writes no sales rows. Recommitting the exact same file for the same store returns the prior result; it does not duplicate orders.
 
 The UTF-8 CSV must use these columns:
 
@@ -128,9 +130,9 @@ POS-1001,2025-04-01T10:30:00+05:30,completed,INR,SKU-TEE-001,2,799.00,50.00,350.
 
 Each row is one order line. `unit_price` and `unit_cost_at_sale` are per-unit amounts; `discount` is the total discount for the line. Amounts allow at most two decimal places, and discount cannot exceed quantity multiplied by unit price. `placed_at` must include a timezone. The SKU must already exist in the selected organization, currency must match the store, and each order's rows must agree on date, status, and currency. Existing order references are rejected. Files are limited to 10 MiB and 20,000 rows. The original file and its name are not stored; the audit record stores its SHA-256 digest, row counts, store, importing subject, and timestamp. Inventory is not imported by this endpoint.
 
-The owner-only import API exposes `GET /api/v1/imports/stores`, `GET /api/v1/imports/sales/history`, and `POST /api/v1/imports/sales/preview?store_id=...` / `POST /api/v1/imports/sales/commit?store_id=...`. The POST body is the raw CSV with `Content-Type: text/csv`.
+The owner/admin import API exposes `GET /api/v1/imports/stores`, `GET /api/v1/imports/sales/history`, and `POST /api/v1/imports/sales/preview?store_id=...` / `POST /api/v1/imports/sales/commit?store_id=...`. The POST body is the raw CSV with `Content-Type: text/csv`.
 
-Owners can also append inventory snapshots for a store in their organization. The UTF-8 CSV uses one timezone-aware observation time shared by every row:
+Owners and admins can also append inventory snapshots for a store in their organization. The UTF-8 CSV uses one timezone-aware observation time shared by every row:
 
 ```csv
 observed_at,sku,on_hand,reserved,incoming
@@ -139,7 +141,15 @@ observed_at,sku,on_hand,reserved,incoming
 
 SKUs must already exist in the organization, counts must be whole numbers from zero through 2,147,483,647, and each SKU may appear once in a file. The import appends only the SKUs present in the file; it does not infer zero stock for omitted SKUs or overwrite earlier snapshots. A store/SKU/time combination that already has a snapshot is rejected. Recommitting the same file for the same store is idempotent. The source file is not stored; the audit record keeps its SHA-256 digest, timestamp, row count, store, and importing subject. Files are limited to 10 MiB and 20,000 rows.
 
-The owner-only inventory API exposes `GET /api/v1/imports/inventory/history`, `POST /api/v1/imports/inventory/preview?store_id=...`, and `POST /api/v1/imports/inventory/commit?store_id=...`. The POST body is raw CSV with `Content-Type: text/csv`.
+The owner/admin inventory API exposes `GET /api/v1/imports/inventory/history`, `POST /api/v1/imports/inventory/preview?store_id=...`, and `POST /api/v1/imports/inventory/commit?store_id=...`. The POST body is raw CSV with `Content-Type: text/csv`.
+
+Owners and admins can also record one verified physical count from the dashboard. Each stocktake appends a new inventory snapshot and a linked audit record containing the actor, reason, previous count (if known), and counted values. It never edits or deletes a prior snapshot. An uncounted product starts with blank fields instead of assuming zero. Requests include a UUID idempotency key so a retry of the same submission does not duplicate the count; reusing that key with changed data returns a conflict.
+
+- `GET /api/v1/inventory/stocktakes/catalog?store_id=...` lists this organization's products and the latest snapshot for the selected store.
+- `POST /api/v1/inventory/stocktakes` records one product count. The JSON body includes `store_id`, `product_id`, `request_id`, `on_hand`, `reserved`, `incoming`, and a required reason.
+- `GET /api/v1/inventory/stocktakes/history?limit=10` lists recent stocktakes for the organization.
+
+Stocktake reads and writes require owner or admin membership. The Commerce Analyst has no write tool.
 
 ## Development checks
 

@@ -123,7 +123,7 @@ def test_invalid_sales_csv_is_previewed_and_never_partially_committed(
     assert seeded_session.scalar(select(func.count()).select_from(SalesImportBatch)) == 0
 
 
-def test_sales_import_is_owner_only_and_store_scoped(client, seeded_session: Session):
+def test_sales_import_is_admin_only_and_store_scoped(client, seeded_session: Session):
     demo_organization = seeded_session.scalar(
         select(Organization).where(Organization.slug == "demo")
     )
@@ -151,6 +151,12 @@ def test_sales_import_is_owner_only_and_store_scoped(client, seeded_session: Ses
         headers={"Content-Type": "text/csv"},
     )
     assert cross_tenant.status_code == 404
+
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        "test-admin", demo_organization.id, "admin"
+    )
+    admin_access = client.get("/api/v1/imports/stores")
+    assert admin_access.status_code == 200
 
     app.dependency_overrides[get_current_principal] = lambda: Principal(
         "test-analyst", demo_organization.id, "analyst"

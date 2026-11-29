@@ -26,23 +26,116 @@ def new_id() -> str:
 
 class Organization(Base):
     __tablename__ = "organizations"
-    __table_args__ = (UniqueConstraint("slug", name="uq_organizations_slug"),)
+    __table_args__ = (
+        UniqueConstraint("slug", name="uq_organizations_slug"),
+        CheckConstraint("data_mode in ('demo', 'live')", name="ck_organizations_data_mode"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     slug: Mapped[str] = mapped_column(String(80), nullable=False)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    data_mode: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="live", server_default="live"
+    )
+    reporting_timezone: Mapped[str | None] = mapped_column(String(80))
+    business_type: Mapped[str | None] = mapped_column(String(40))
+    industry: Mapped[str | None] = mapped_column(String(80))
+    country_code: Mapped[str | None] = mapped_column(String(2))
+    website_url: Mapped[str | None] = mapped_column(String(255))
+    business_size: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class Membership(Base):
     __tablename__ = "memberships"
-    __table_args__ = (CheckConstraint("role in ('owner', 'analyst')", name="ck_memberships_role"),)
+    __table_args__ = (
+        CheckConstraint(
+            "role in ('owner', 'admin', 'analyst', 'viewer')", name="ck_memberships_role"
+        ),
+    )
 
     user_subject: Mapped[str] = mapped_column(String(200), primary_key=True)
     organization_id: Mapped[str] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+
+
+class User(Base):
+    """Native CommerceOS account; OIDC subjects remain valid without a local user row."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint("length(email) > 3", name="ck_users_email_nonempty"),
+        CheckConstraint("length(full_name) > 0", name="ck_users_full_name_nonempty"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    terms_accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AccountSession(Base):
+    __tablename__ = "account_sessions"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_account_sessions_token_hash"),
+        Index("ix_account_sessions_user_expires", "user_id", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    csrf_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmailVerificationToken(Base):
+    __tablename__ = "email_verification_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuthRateLimitBucket(Base):
+    __tablename__ = "auth_rate_limit_buckets"
+    __table_args__ = (
+        CheckConstraint("attempts > 0", name="ck_auth_rate_limit_attempts_positive"),
+        Index("ix_auth_rate_limit_window", "window_started_at"),
+    )
+
+    bucket_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(nullable=False)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class Store(Base):
@@ -268,4 +361,49 @@ class InventoryImportBatch(Base):
     source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     snapshot_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     input_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class InventoryStocktakeAudit(Base):
+    """An append-only human stock count tied to its resulting inventory snapshot."""
+
+    __tablename__ = "inventory_stocktake_audits"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "request_id", name="uq_inventory_stocktake_request"),
+        UniqueConstraint("inventory_snapshot_id", name="uq_inventory_stocktake_snapshot"),
+        CheckConstraint("length(trim(reason)) >= 5", name="ck_inventory_stocktake_reason_length"),
+        CheckConstraint("counted_on_hand >= 0", name="ck_stocktake_on_hand_nonnegative"),
+        CheckConstraint("counted_reserved >= 0", name="ck_stocktake_reserved_nonnegative"),
+        CheckConstraint("counted_incoming >= 0", name="ck_stocktake_incoming_nonnegative"),
+        Index("ix_inventory_stocktake_org_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False
+    )
+    product_id: Mapped[str] = mapped_column(ForeignKey("products.id"), nullable=False)
+    inventory_snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("inventory_snapshots.id", ondelete="CASCADE"), nullable=False
+    )
+    request_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    store_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    sku: Mapped[str] = mapped_column(String(80), nullable=False)
+    product_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    previous_snapshot_id: Mapped[str | None] = mapped_column(
+        ForeignKey("inventory_snapshots.id", ondelete="SET NULL")
+    )
+    previous_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    previous_on_hand: Mapped[int | None] = mapped_column(Integer)
+    previous_reserved: Mapped[int | None] = mapped_column(Integer)
+    previous_incoming: Mapped[int | None] = mapped_column(Integer)
+    counted_on_hand: Mapped[int] = mapped_column(Integer, nullable=False)
+    counted_reserved: Mapped[int] = mapped_column(Integer, nullable=False)
+    counted_incoming: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

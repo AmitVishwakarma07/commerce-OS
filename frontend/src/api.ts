@@ -10,11 +10,51 @@ export type OrganizationMembership = {
   slug: string
   name: string
   role: string
+  data_mode: "demo" | "live"
+  reporting_timezone: string | null
+  business_type: string | null
+  industry: string | null
+  country_code: string | null
+  website_url: string | null
+  business_size: string | null
+}
+
+export type AccountUser = { id: string; full_name: string; email: string }
+export type AccountSession = { user: AccountUser; expires_at: string }
+export type RegistrationResult = AccountUser & {
+  verification_required: boolean
+  development_verification_url: string | null
+}
+export type AccountMessage = {
+  message: string
+  development_reset_url: string | null
+  development_verification_url: string | null
+}
+export type NewWorkspace = {
+  name: string
+  slug: string
+  store_name: string
+  timezone: string
+  currency: string
+  business_type: "retailer" | "brand" | "marketplace" | "wholesaler" | "other"
+  industry: string
+  country_code: string
+  website_url: string | null
+  business_size: "solo" | "small" | "medium" | "large" | "enterprise"
 }
 
 export type ApiCredentials = {
   accessToken: string | null
   organizationId: string | null
+}
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
 }
 
 export type ImportStore = {
@@ -113,6 +153,8 @@ export type InventoryImportHistoryItem = Omit<InventoryImportResult, "already_im
 
 export type CurrencyMetric = {
   currency: string
+  gross_sales: string
+  discounts: string
   net_sales: string
   units_sold: number
   orders_count: number
@@ -185,6 +227,40 @@ export type InventoryHealth = {
   items: InventoryItem[]
 }
 
+export type StocktakeCatalogItem = {
+  product_id: string
+  sku: string
+  product_name: string
+  category: string
+  snapshot_at: string | null
+  on_hand: number | null
+  reserved: number | null
+  incoming: number | null
+}
+
+export type InventoryStocktake = {
+  stocktake_id: string
+  inventory_snapshot_id: string
+  request_id: string
+  store_id: string
+  store_name: string
+  product_id: string
+  sku: string
+  product_name: string
+  user_subject: string
+  reason: string
+  previous_snapshot_id: string | null
+  previous_snapshot_at: string | null
+  previous_on_hand: number | null
+  previous_reserved: number | null
+  previous_incoming: number | null
+  counted_on_hand: number
+  counted_reserved: number
+  counted_incoming: number
+  created_at: string
+  already_recorded: boolean
+}
+
 export type DashboardData = {
   summary: SalesSummary
   profit: ProfitSummary
@@ -238,15 +314,28 @@ async function requestJson<T>(
   headers.set("Accept", "application/json")
   if (credentials.accessToken) headers.set("Authorization", `Bearer ${credentials.accessToken}`)
   if (credentials.organizationId) headers.set("X-Organization-ID", credentials.organizationId)
-  const response = await fetch(path, { ...init, headers })
+  const method = (init.method ?? "GET").toUpperCase()
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrfToken = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("commerceos_csrf="))
+      ?.slice("commerceos_csrf=".length)
+    if (csrfToken) headers.set("X-CSRF-Token", decodeURIComponent(csrfToken))
+  }
+  const response = await fetch(path, { ...init, headers, credentials: "include" })
   if (!response.ok) {
     let message = `Request failed (${response.status})`
     try {
       const body = (await response.json()) as {
-        detail?: string | { errors?: SalesImportIssue[] }
+        detail?: string | { errors?: SalesImportIssue[] } | { msg?: string; loc?: string[] }[]
       }
       if (typeof body.detail === "string") {
         message = body.detail
+      } else if (Array.isArray(body.detail)) {
+        message = body.detail
+          .map((issue) => issue.msg ?? "Invalid request.")
+          .join(" ")
       } else if (body.detail && Array.isArray(body.detail.errors)) {
         message = body.detail.errors
           .map((issue) => `${issue.row ? `Row ${issue.row}: ` : ""}${issue.message}`)
@@ -255,13 +344,32 @@ async function requestJson<T>(
     } catch {
       // Keep the status-based message if the server did not return JSON.
     }
-    throw new Error(message)
+    throw new ApiError(message, response.status)
   }
+  if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
 
 function getJson<T>(path: string, credentials: ApiCredentials, signal?: AbortSignal): Promise<T> {
   return requestJson(path, credentials, { signal })
+}
+
+async function getBlob(path: string, credentials: ApiCredentials): Promise<Blob> {
+  const headers = new Headers({ Accept: "text/csv" })
+  if (credentials.accessToken) headers.set("Authorization", `Bearer ${credentials.accessToken}`)
+  if (credentials.organizationId) headers.set("X-Organization-ID", credentials.organizationId)
+  const response = await fetch(path, { headers, credentials: "include" })
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`
+    try {
+      const body = (await response.json()) as { detail?: string }
+      if (typeof body.detail === "string") message = body.detail
+    } catch {
+      // Keep the status-based message if the server did not return JSON.
+    }
+    throw new ApiError(message, response.status)
+  }
+  return response.blob()
 }
 
 function query(params: Record<string, string | number | null>): string {
@@ -276,6 +384,67 @@ export function getMyOrganizations(accessToken: string | null): Promise<Organiza
   return getJson<OrganizationMembership[]>("/api/v1/identity/organizations", {
     accessToken,
     organizationId: null,
+  })
+}
+
+const anonymousCredentials = { accessToken: null, organizationId: null }
+
+export async function getAccountSession(): Promise<AccountSession | null> {
+  try {
+    return await getJson("/api/v1/auth/session", anonymousCredentials)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return null
+    throw error
+  }
+}
+
+export function loginAccount(email: string, password: string, remember_me: boolean): Promise<AccountUser> {
+  return requestJson("/api/v1/auth/login", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, remember_me }),
+  })
+}
+
+export function registerAccount(input: {
+  full_name: string; email: string; password: string; password_confirmation: string; accept_terms: boolean
+}): Promise<RegistrationResult> {
+  return requestJson("/api/v1/auth/register", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  })
+}
+
+export function logoutAccount(): Promise<void> {
+  return requestJson("/api/v1/auth/logout", anonymousCredentials, { method: "POST" })
+}
+
+export function requestPasswordReset(email: string): Promise<AccountMessage> {
+  return requestJson("/api/v1/auth/forgot-password", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
+  })
+}
+
+export function resendVerification(email: string): Promise<AccountMessage> {
+  return requestJson("/api/v1/auth/resend-verification", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
+  })
+}
+
+export function verifyEmail(token: string): Promise<AccountMessage> {
+  return requestJson("/api/v1/auth/verify-email", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
+  })
+}
+
+export function resetPassword(token: string, password: string, password_confirmation: string): Promise<AccountMessage> {
+  return requestJson("/api/v1/auth/reset-password", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, password, password_confirmation }),
+  })
+}
+
+export function createWorkspace(workspace: NewWorkspace): Promise<OrganizationMembership> {
+  return requestJson("/api/v1/identity/organizations", anonymousCredentials, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(workspace),
   })
 }
 
@@ -305,6 +474,41 @@ export function getInventoryImportHistory(
   signal?: AbortSignal,
 ): Promise<InventoryImportHistoryItem[]> {
   return getJson("/api/v1/imports/inventory/history", credentials, signal)
+}
+
+export function getStocktakeCatalog(
+  storeId: string,
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<StocktakeCatalogItem[]> {
+  const params = query({ store_id: storeId })
+  return getJson(`/api/v1/inventory/stocktakes/catalog?${params}`, credentials, signal)
+}
+
+export function getInventoryStocktakeHistory(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<InventoryStocktake[]> {
+  return getJson("/api/v1/inventory/stocktakes/history?limit=5", credentials, signal)
+}
+
+export function recordInventoryStocktake(
+  input: {
+    store_id: string
+    product_id: string
+    request_id: string
+    on_hand: number
+    reserved: number
+    incoming: number
+    reason: string
+  },
+  credentials: ApiCredentials,
+): Promise<InventoryStocktake> {
+  return requestJson("/api/v1/inventory/stocktakes", credentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  })
 }
 
 function postCsv<T>(
@@ -372,6 +576,25 @@ export function getCoverage(
   signal?: AbortSignal,
 ): Promise<AnalyticsCoverage> {
   return getJson("/api/v1/analytics/coverage", credentials, signal)
+}
+
+export function getSalesSummary(
+  startDate: string,
+  endDate: string,
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<SalesSummary> {
+  const range = query({ start_date: startDate, end_date: endDate })
+  return getJson(`/api/v1/analytics/sales?${range}`, credentials, signal)
+}
+
+export function exportSalesCsv(
+  startDate: string,
+  endDate: string,
+  credentials: ApiCredentials,
+): Promise<Blob> {
+  const range = query({ start_date: startDate, end_date: endDate })
+  return getBlob(`/api/v1/analytics/sales/export.csv?${range}`, credentials)
 }
 
 export function getDashboardData(

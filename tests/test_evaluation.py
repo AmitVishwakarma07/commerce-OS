@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -7,9 +8,21 @@ from sqlalchemy.orm import Session
 from commerceos.agents.analyst import CommerceAnalyst
 from commerceos.auth import Principal
 from commerceos.config import Settings
-from commerceos.evaluation.cases import EvaluationCase
+from commerceos.evaluation.cases import EvaluationCase, cases_for_period
 from commerceos.evaluation.runner import evaluate_cases
 from commerceos.models import Organization
+
+
+def test_default_evaluation_cases_follow_the_available_data_window():
+    cases = cases_for_period(date(2026, 10, 1), date(2026, 11, 29))
+
+    assert cases[0].expected_arguments == {
+        "start_date": "2026-10-31",
+        "end_date": "2026-11-29",
+    }
+    assert "2026-10-31" in cases[1].question
+    assert cases[1].expected_arguments["limit"] == 3
+    assert cases[3].expected_arguments == {"lookback_days": 30}
 
 
 class FakeResponses:

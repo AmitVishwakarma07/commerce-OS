@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from commerceos.auth import Principal, require_owner
+from commerceos.auth import Principal, require_admin
 from commerceos.db import get_session
 from commerceos.models import SalesImportBatch, Store
 from commerceos.services.inventory_import import (
@@ -108,7 +108,7 @@ def _get_store(session: Session, principal: Principal, store_id: str) -> Store:
 @router.get("/stores", response_model=list[ImportStoreResponse])
 def list_import_stores(
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> list[ImportStoreResponse]:
     stores = session.scalars(
         select(Store)
@@ -125,7 +125,7 @@ def list_import_stores(
 def list_sales_import_history(
     limit: int = Query(default=10, ge=1, le=50),
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> list[SalesImportHistoryItem]:
     batches = session.scalars(
         select(SalesImportBatch)
@@ -153,7 +153,7 @@ async def preview_sales_csv_import(
     store_id: str,
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> SalesImportPreview:
     store = _get_store(session, principal, store_id)
     content = await _read_csv_body(request)
@@ -165,7 +165,7 @@ async def commit_sales_csv_import(
     store_id: str,
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> SalesImportResult:
     store = _get_store(session, principal, store_id)
     content = await _read_csv_body(request)
@@ -190,7 +190,7 @@ async def commit_sales_csv_import(
 def list_product_csv_import_history(
     limit: int = Query(default=10, ge=1, le=50),
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> list[ProductImportHistoryItem]:
     return list_product_import_history(session, principal.organization_id, limit)
 
@@ -201,7 +201,7 @@ def list_product_csv_import_history(
 async def preview_product_csv_import(
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> ProductImportPreview:
     content = await _read_csv_body(request)
     return preview_product_import(session, principal.organization_id, content)
@@ -211,7 +211,7 @@ async def preview_product_csv_import(
 async def commit_product_csv_import(
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> ProductImportResult:
     content = await _read_csv_body(request)
     try:
@@ -234,7 +234,7 @@ async def commit_product_csv_import(
 def list_inventory_csv_import_history(
     limit: int = Query(default=10, ge=1, le=50),
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> list[InventoryImportHistoryItem]:
     return list_inventory_import_history(session, principal.organization_id, limit)
 
@@ -246,7 +246,7 @@ async def preview_inventory_csv_import(
     store_id: str,
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> InventoryImportPreview:
     store = _get_store(session, principal, store_id)
     content = await _read_csv_body(request)
@@ -260,7 +260,7 @@ async def commit_inventory_csv_import(
     store_id: str,
     request: Request,
     session: Session = Depends(get_session),
-    principal: Principal = Depends(require_owner),
+    principal: Principal = Depends(require_admin),
 ) -> InventoryImportResult:
     store = _get_store(session, principal, store_id)
     content = await _read_csv_body(request)

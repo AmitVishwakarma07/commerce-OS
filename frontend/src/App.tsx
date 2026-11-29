@@ -1,26 +1,55 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   askAnalyst,
+  exportSalesCsv,
   getCoverage,
   getDashboardData,
+  getSalesSummary,
   type AnalyticsCoverage,
   type AnalystAnswer,
   type DashboardData,
   type InventoryItem,
   type SalesTrendPoint,
+  type SalesSummary,
 } from "./api"
 import { useCommerceAuth } from "./useCommerceAuth"
 import { ProductImportPanel } from "./ProductImportPanel"
 import { SalesImportPanel } from "./SalesImportPanel"
 import { InventoryImportPanel } from "./InventoryImportPanel"
+import { InventoryStocktakePanel } from "./InventoryStocktakePanel"
 import { AnalystAuditPanel } from "./AnalystAuditPanel"
+import { IdentityScreen } from "./IdentityScreen"
 import "./App.css"
 
 type DateRange = { start: string; end: string }
 
+function previousPeriod(range: DateRange, coverageStart: string | null): DateRange | null {
+  if (!coverageStart) return null
+  const inclusiveDays = Math.floor(
+    (Date.parse(`${range.end}T00:00:00Z`) - Date.parse(`${range.start}T00:00:00Z`)) / 86_400_000,
+  ) + 1
+  const end = shiftDate(range.start, -1)
+  const start = shiftDate(end, -(inclusiveDays - 1))
+  return start >= coverageStart ? { start, end } : null
+}
+
 function shiftDate(value: string, offset: number): string {
   const date = new Date(`${value}T00:00:00Z`)
   date.setUTCDate(date.getUTCDate() + offset)
+  return date.toISOString().slice(0, 10)
+}
+
+function currentDateInTimezone(timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date())
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? ""
+  return `${part("year")}-${part("month")}-${part("day")}`
+}
+
+function monthStart(value: string, monthOffset = 0): string {
+  const date = new Date(`${value.slice(0, 7)}-01T00:00:00Z`)
+  date.setUTCMonth(date.getUTCMonth() + monthOffset)
   return date.toISOString().slice(0, 10)
 }
 
@@ -145,10 +174,14 @@ function App() {
   }), [identity.accessToken, identity.organizationId])
   const [coverage, setCoverage] = useState<AnalyticsCoverage | null>(null)
   const [report, setReport] = useState<DashboardData | null>(null)
+  const [comparisonReport, setComparisonReport] = useState<SalesSummary | null>(null)
+  const [comparisonPeriod, setComparisonPeriod] = useState<DateRange | null>(null)
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [currency, setCurrency] = useState("")
   const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [analystQuestion, setAnalystQuestion] = useState("")
   const [analystAnswer, setAnalystAnswer] = useState<AnalystAnswer | null>(null)
@@ -161,15 +194,30 @@ function App() {
     setDataRefreshKey((value) => value + 1)
   }, [])
 
-  const loadDashboard = useCallback(async (range: DateRange, inventoryAsOf: string | null) => {
+  const loadDashboard = useCallback(async (
+    range: DateRange,
+    inventoryAsOf: string | null,
+    compareRange: DateRange | null = null,
+  ) => {
     requestController.current?.abort()
     const controller = new AbortController()
     requestController.current = controller
     setLoading(true)
     setError(null)
+    setComparisonReport(null)
+    setComparisonPeriod(compareRange)
     try {
-      const next = await getDashboardData(range.start, range.end, inventoryAsOf, credentials, controller.signal)
-      setReport(next)
+      const [dashboardResult, comparisonResult] = await Promise.allSettled([
+        getDashboardData(range.start, range.end, inventoryAsOf, credentials, controller.signal),
+        compareRange
+          ? getSalesSummary(compareRange.start, compareRange.end, credentials, controller.signal)
+          : Promise.resolve(null),
+      ])
+      if (dashboardResult.status === "rejected") throw dashboardResult.reason
+      setReport(dashboardResult.value)
+      setComparisonReport(
+        comparisonResult.status === "fulfilled" ? comparisonResult.value : null,
+      )
     } catch (cause) {
       if (!(cause instanceof Error && cause.name === "AbortError")) {
         setError(cause instanceof Error ? cause.message : "Could not load dashboard data.")
@@ -186,6 +234,7 @@ function App() {
       setLoading(true)
       setCoverage(null)
       setReport(null)
+      setComparisonReport(null)
       setCurrency("")
       setError(null)
       setAnalystAnswer(null)
@@ -197,11 +246,21 @@ function App() {
           setLoading(false)
           return
         }
-        const end = available.sales_end_date
+        const reportingTimezone = identity.organizations.find(
+          (organization) => organization.organization_id === identity.organizationId,
+        )?.reporting_timezone ?? "UTC"
+        const today = currentDateInTimezone(reportingTimezone)
+        const end = available.sales_end_date < today ? available.sales_end_date : today
+        if (end < available.sales_start_date) {
+          setLoading(false)
+          setError("No sales are available up to today in this workspace's reporting time zone.")
+          return
+        }
         const start = [available.sales_start_date, shiftDate(end, -29)].sort().at(-1)!
         setStartDate(start)
         setEndDate(end)
-        await loadDashboard({ start, end }, available.inventory_as_of)
+        const range = { start, end }
+        await loadDashboard(range, available.inventory_as_of, previousPeriod(range, available.sales_start_date))
       } catch (cause) {
         if (!(cause instanceof Error && cause.name === "AbortError")) {
           setError(cause instanceof Error ? cause.message : "Could not load dashboard data.")
@@ -214,11 +273,15 @@ function App() {
       controller.abort()
       requestController.current?.abort()
     }
-  }, [credentials, dataRefreshKey, identity.organizationId, identity.status, loadDashboard])
+  }, [credentials, dataRefreshKey, identity.organizationId, identity.organizations, identity.status, loadDashboard])
 
   const chosenCurrency = currency || report?.summary.metrics_by_currency[0]?.currency || coverage?.currencies[0] || "INR"
   const metric = report?.summary.metrics_by_currency.find((item) => item.currency === chosenCurrency)
   const profitMetric = report?.profit.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const comparisonMetric = comparisonReport?.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const revenueGrowthPct = comparisonMetric && Number(comparisonMetric.net_sales) > 0
+    ? ((Number(metric?.net_sales ?? 0) / Number(comparisonMetric.net_sales)) - 1) * 100
+    : null
   const trend = useMemo(
     () => report?.trend.filter((point) => point.currency === chosenCurrency) ?? [],
     [report, chosenCurrency],
@@ -243,6 +306,29 @@ function App() {
   const lowStockCount = inventoryItems.filter((item) => item.status === "low_stock" || item.status === "out_of_stock").length
   const avgOrderValue = metric && metric.orders_count > 0 ? Number(metric.net_sales) / metric.orders_count : 0
 
+  async function downloadSalesReport() {
+    const exportStart = report?.summary.start_date
+    const exportEnd = report?.summary.end_date
+    if (!exportStart || !exportEnd || exporting) return
+    setExporting(true)
+    setExportError(null)
+    try {
+      const blob = await exportSalesCsv(exportStart, exportEnd, credentials)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `commerceos-sales-${exportStart}-to-${exportEnd}.csv`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Could not export the sales report.")
+    } finally {
+      setExporting(false)
+    }
+  }
+
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!coverage?.sales_end_date || !startDate || !endDate) return
@@ -250,22 +336,49 @@ function App() {
       setError("Start date must be on or before end date.")
       return
     }
-    if (startDate < (coverage.sales_start_date ?? startDate) || endDate > (coverage.sales_end_date ?? endDate)) {
-      setError("Choose dates inside the available synthetic data period.")
+    const today = currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC")
+    if (endDate > today) {
+      setError("The reporting period cannot include future dates.")
       return
     }
-    void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of)
+    if (startDate < (coverage.sales_start_date ?? startDate) || endDate > (coverage.sales_end_date ?? endDate)) {
+      setError("Choose dates inside the available data period.")
+      return
+    }
+    const range = { start: startDate, end: endDate }
+    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.sales_start_date))
   }
 
-  function applyPreset(days: number | "all") {
+  function applyPreset(preset: 7 | 30 | 90 | "all" | "current-month" | "previous-month" | "year-to-date") {
     if (!coverage?.sales_start_date || !coverage.sales_end_date) return
-    const end = coverage.sales_end_date
-    const start = days === "all"
-      ? coverage.sales_start_date
-      : [coverage.sales_start_date, shiftDate(end, -(days - 1))].sort().at(-1)!
+    const timezone = activeOrganization?.reporting_timezone ?? "UTC"
+    const today = currentDateInTimezone(timezone)
+    const end = coverage.sales_end_date < today ? coverage.sales_end_date : today
+    let start: string
+    let presetEnd = end
+    if (preset === "all") {
+      start = coverage.sales_start_date
+    } else if (preset === "current-month") {
+      start = monthStart(today)
+    } else if (preset === "previous-month") {
+      const currentMonthStart = monthStart(today)
+      start = monthStart(today, -1)
+      presetEnd = shiftDate(currentMonthStart, -1)
+    } else if (preset === "year-to-date") {
+      start = `${today.slice(0, 4)}-01-01`
+    } else {
+      start = shiftDate(end, -(preset - 1))
+    }
+    if (start < coverage.sales_start_date) start = coverage.sales_start_date
+    if (presetEnd > end) presetEnd = end
+    if (presetEnd < start) {
+      setError("There is no data available for that reporting period.")
+      return
+    }
     setStartDate(start)
-    setEndDate(end)
-    void loadDashboard({ start, end }, coverage.inventory_as_of)
+    setEndDate(presetEnd)
+    const range = { start, end: presetEnd }
+    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.sales_start_date))
   }
 
   async function submitAnalystQuestion(event: FormEvent<HTMLFormElement>) {
@@ -288,42 +401,14 @@ function App() {
   const activeOrganization = identity.organizations.find(
     (organization) => organization.organization_id === identity.organizationId,
   )
+  const maxReportDate = coverage?.sales_end_date
+    ? (coverage.sales_end_date < currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC")
+      ? coverage.sales_end_date
+      : currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC"))
+    : undefined
 
   if (identity.status !== "authenticated") {
-    return (
-      <main className="identity-screen">
-        <section className="identity-card" aria-labelledby="identity-title">
-          <span className="brand-mark identity-brand"><span /></span>
-          <div className="eyebrow">COMMERCE INTELLIGENCE</div>
-          <h1 id="identity-title">
-            {identity.status === "loading" ? "Preparing your workspace" : "Welcome to CommerceOS"}
-          </h1>
-          <p>
-            {identity.status === "loading"
-              ? "Checking your account and organization access."
-              : identity.error ?? "Sign in to open your organization's commerce workspace."}
-          </p>
-          {identity.status === "anonymous" && identity.mode === "oidc" && (
-            <button className="apply-button identity-action" type="button" onClick={() => void identity.signIn()}>
-              Sign in
-            </button>
-          )}
-          {identity.status === "error" && (
-            <div className="identity-actions">
-              <button className="apply-button identity-action" type="button" onClick={() => window.location.reload()}>
-                Try again
-              </button>
-              {identity.mode === "oidc" && identity.accessToken && (
-                <button className="identity-secondary" type="button" onClick={() => void identity.signOut()}>
-                  Sign out
-                </button>
-              )}
-            </div>
-          )}
-          {identity.status === "loading" && <span className="identity-spinner" role="status" />}
-        </section>
-      </main>
-    )
+    return <IdentityScreen />
   }
 
   return (
@@ -390,16 +475,14 @@ function App() {
                 </select>
               </label>
             )}
-            <span className="sample-badge"><span /> Synthetic data</span>
+            <span className={`sample-badge ${activeOrganization?.data_mode === "live" ? "live-workspace-badge" : ""}`}>
+              <span />{activeOrganization?.data_mode === "demo" ? "Demo Data · synthetic" : "Real Business Data"}
+            </span>
             <div className="identity-user">
               <div className="user-avatar">{identity.displayName.slice(0, 1).toUpperCase()}</div>
               <span>{identity.displayName}</span>
             </div>
-            {identity.mode === "oidc" && (
-              <button className="signout-button" type="button" onClick={() => void identity.signOut()}>
-                Sign out
-              </button>
-            )}
+            <button className="signout-button" type="button" onClick={() => void identity.signOut()}>Sign out</button>
           </div>
         </header>
 
@@ -416,30 +499,49 @@ function App() {
           <section className="filter-bar" aria-label="Dashboard filters">
             <div className="filter-title"><span className="filter-icon"><Glyph name="overview" /></span><span>Reporting period</span></div>
             <div className="preset-group" role="group" aria-label="Quick date ranges">
+              <button type="button" onClick={() => applyPreset(7)}>7 days</button>
               <button type="button" onClick={() => applyPreset(30)}>30 days</button>
               <button type="button" onClick={() => applyPreset(90)}>90 days</button>
+              <button type="button" onClick={() => applyPreset("current-month")}>This month</button>
+              <button type="button" onClick={() => applyPreset("previous-month")}>Previous month</button>
+              <button type="button" onClick={() => applyPreset("year-to-date")}>This year</button>
               <button type="button" onClick={() => applyPreset("all")}>All data</button>
             </div>
             <form className="date-form" onSubmit={applyRange}>
-              <label className="date-input"><span>From</span><input aria-label="Start date" type="date" value={startDate} min={coverage?.sales_start_date ?? undefined} max={endDate || coverage?.sales_end_date || undefined} onChange={(event) => setStartDate(event.target.value)} /></label>
+              <label className="date-input"><span>From</span><input aria-label="Start date" type="date" value={startDate} min={coverage?.sales_start_date ?? undefined} max={endDate || maxReportDate} onChange={(event) => setStartDate(event.target.value)} /></label>
               <span className="date-arrow">→</span>
-              <label className="date-input"><span>To</span><input aria-label="End date" type="date" value={endDate} min={startDate || coverage?.sales_start_date || undefined} max={coverage?.sales_end_date ?? undefined} onChange={(event) => setEndDate(event.target.value)} /></label>
+              <label className="date-input"><span>To</span><input aria-label="End date" type="date" value={endDate} min={startDate || coverage?.sales_start_date || undefined} max={maxReportDate} onChange={(event) => setEndDate(event.target.value)} /></label>
               <button className="apply-button" type="submit" disabled={loading || !coverage?.sales_end_date}>Apply</button>
+              <button className="export-button" type="button" onClick={() => void downloadSalesReport()} disabled={loading || exporting || !report}>
+                {exporting ? "Exporting…" : "Export CSV"}
+              </button>
             </form>
           </section>
 
-          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.sales_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of) : window.location.reload()}>Retry</button></div>}
+          {exportError && <div className="export-error" role="alert">{exportError}</div>}
+
+          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.sales_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of, previousPeriod({ start: startDate, end: endDate }, coverage.sales_start_date)) : window.location.reload()}>Retry</button></div>}
 
           {!loading && !error && coverage && !coverage.sales_end_date && (
-            <div className="empty-banner"><span className="empty-icon"><Glyph name="spark" /></span><div><strong>No sales data yet</strong><p>Run the synthetic seed command to load the local demo dataset.</p></div></div>
+            <div className="empty-banner"><span className="empty-icon"><Glyph name="spark" /></span><div><strong>No Data Available</strong><p>{activeOrganization?.data_mode === "demo" ? "Run the synthetic seed command to load the local demo dataset." : "Import Required: upload your sales CSV to see business performance here."}</p></div></div>
           )}
 
           <section className="metric-grid" aria-label="Sales and gross profit summary">
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Gross sales</span><span className="metric-icon blue"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{metric ? currencyValue(metric.gross_sales, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">Price × quantity · before discounts</div>
+            </article>
             <article className="metric-card metric-card-primary">
               <div className="metric-top"><span className="metric-label">Net sales</span><span className="metric-icon purple"><Glyph name="sales" /></span></div>
               <div className="metric-value">{metric ? currencyValue(metric.net_sales, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
               <div className="metric-caption">After discounts · completed orders</div>
               <div className="metric-accent-line" />
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Discounts</span><span className="metric-icon amber"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{metric ? currencyValue(metric.discounts, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">Applied to completed order lines</div>
             </article>
             <article className="metric-card">
               <div className="metric-top"><span className="metric-label">Orders</span><span className="metric-icon blue"><span className="metric-symbol">↗</span></span></div>
@@ -465,6 +567,21 @@ function App() {
                   : profitMetric
                     ? `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(Number(profitMetric.gross_margin_pct))}% gross margin · before expenses`
                     : "After cost of goods sold"}
+              </div>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Revenue growth</span><span className="metric-icon blue"><Glyph name="sales" /></span></div>
+              <div className="metric-value">
+                {loading ? "—" : revenueGrowthPct === null ? "—" : `${revenueGrowthPct > 0 ? "+" : ""}${revenueGrowthPct.toFixed(1)}%`}
+              </div>
+              <div className="metric-caption">
+                {!comparisonPeriod
+                  ? "Earlier comparison period unavailable"
+                  : comparisonReport === null
+                    ? "Comparison data unavailable"
+                    : !comparisonMetric || Number(comparisonMetric.net_sales) <= 0
+                      ? "No positive sales comparison base"
+                      : `Compared with ${shortDate(comparisonPeriod.start)} – ${shortDate(comparisonPeriod.end)}`}
               </div>
             </article>
           </section>
@@ -548,20 +665,26 @@ function App() {
           <ProductImportPanel
             key={`products-${identity.organizationId ?? "none"}`}
             credentials={credentials}
-            enabled={activeOrganization?.role === "owner"}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
             onImportCommitted={refreshAfterImport}
           />
           <SalesImportPanel
             key={`sales-${identity.organizationId ?? "none"}`}
             credentials={credentials}
-            enabled={activeOrganization?.role === "owner"}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
             onImportCommitted={refreshAfterImport}
           />
           <InventoryImportPanel
             key={`inventory-${identity.organizationId ?? "none"}`}
             credentials={credentials}
-            enabled={activeOrganization?.role === "owner"}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
             onImportCommitted={refreshAfterImport}
+          />
+          <InventoryStocktakePanel
+            key={`stocktakes-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+            onStocktakeCommitted={refreshAfterImport}
           />
 
           <section className="panel analyst-panel" id="assistant" aria-labelledby="analyst-title">
@@ -573,8 +696,8 @@ function App() {
               <span className="analyst-mark"><Glyph name="spark" /></span>
             </div>
             <div className="analyst-examples" aria-label="Example questions">
-              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Summarize sales from 2025-03-01 to 2025-03-31")}>March sales summary</button>
-              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Which products drove the most sales from 2025-03-01 to 2025-03-31?")}>Top products in March</button>
+              <button type="button" disabled={analystLoading || !startDate || !endDate} onClick={() => setAnalystQuestion(`Summarize sales from ${startDate} to ${endDate}`)}>Selected period summary</button>
+              <button type="button" disabled={analystLoading || !startDate || !endDate} onClick={() => setAnalystQuestion(`Which products drove the most sales from ${startDate} to ${endDate}?`)}>Top products in this period</button>
               <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Which products need inventory attention?")}>Inventory attention</button>
             </div>
             <form className="analyst-form" onSubmit={(event) => void submitAnalystQuestion(event)}>
@@ -584,7 +707,7 @@ function App() {
                 disabled={analystLoading}
                 maxLength={2000}
                 onChange={(event) => setAnalystQuestion(event.target.value)}
-                placeholder="For example: What were net sales and order counts in March 2025?"
+                placeholder={startDate && endDate ? `Ask about sales from ${startDate} to ${endDate}, products, or inventory health.` : "Ask about sales, products, or inventory health."}
                 rows={3}
                 value={analystQuestion}
               />

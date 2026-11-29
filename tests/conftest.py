@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -27,7 +29,7 @@ def session() -> Session:
 
 @pytest.fixture
 def seeded_session(session: Session) -> Session:
-    seed_synthetic_data(session)
+    seed_synthetic_data(session, end_date=date(2025, 3, 31))
     session.flush()
     return session
 

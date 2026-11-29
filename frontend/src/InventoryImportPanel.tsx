@@ -108,7 +108,7 @@ export function InventoryImportPanel({ credentials, enabled, onImportCommitted }
         <div>
           <div className="panel-title-row">
             <h2 id="inventory-import-title">Inventory snapshots</h2>
-            <span className="panel-badge">OWNER</span>
+            <span className="panel-badge">OWNER / ADMIN</span>
           </div>
           <p>Add a dated stock snapshot to power the inventory health view.</p>
         </div>

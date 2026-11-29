@@ -112,12 +112,26 @@ def test_oidc_headers_are_resolved_through_fastapi(
             "slug": "demo",
             "name": organization.name,
             "role": "analyst",
+            "data_mode": "demo",
+            "reporting_timezone": "Asia/Kolkata",
+            "business_type": None,
+            "industry": None,
+            "country_code": None,
+            "website_url": None,
+            "business_size": None,
         },
         {
             "organization_id": second_organization.id,
             "slug": "identity-test-organization",
             "name": "Second Tenant",
             "role": "owner",
+            "data_mode": "live",
+            "reporting_timezone": None,
+            "business_type": None,
+            "industry": None,
+            "country_code": None,
+            "website_url": None,
+            "business_size": None,
         },
     ]
     assert response.status_code == 200
@@ -155,7 +169,7 @@ def test_oidc_identity_uses_database_membership_not_token_roles(
     seeded_session.flush()
 
     token = make_token(private_key, role="owner", organization_id="different-tenant")
-    principal = auth.get_current_principal(
+    principal = auth.resolve_current_principal(
         seeded_session, oidc_settings, f"Bearer {token}", organization.id
     )
 
@@ -180,7 +194,7 @@ def test_oidc_rejects_wrong_issuer_audience_or_expired_token(
     token = make_token(private_key, **claim_overrides)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
+        auth.resolve_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
 
     assert error.value.status_code == 401
     assert error.value.headers["WWW-Authenticate"] == "Bearer"
@@ -195,7 +209,7 @@ def test_oidc_rejects_invalid_signature(
     token = make_token(attacker_key)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
+        auth.resolve_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
 
     assert error.value.status_code == 401
 
@@ -208,14 +222,14 @@ def test_oidc_requires_membership_for_selected_organization(
     token = make_token(private_key)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "other-org")
+        auth.resolve_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "other-org")
 
     assert error.value.status_code == 403
 
 
 def test_non_development_auth_requires_bearer_token(seeded_session: Session, oidc_settings):
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings)
+        auth.resolve_current_principal(seeded_session, oidc_settings)
 
     assert error.value.status_code == 401
 
@@ -228,7 +242,7 @@ def test_oidc_requires_organization_header_after_authentication(
     token = make_token(private_key)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings, f"Bearer {token}")
+        auth.resolve_current_principal(seeded_session, oidc_settings, f"Bearer {token}")
 
     assert error.value.status_code == 400
 
@@ -238,7 +252,7 @@ def test_oidc_auth_without_configuration_is_unavailable(seeded_session: Session)
     token = "not-verified"
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, settings, f"Bearer {token}", "any-org")
+        auth.resolve_current_principal(seeded_session, settings, f"Bearer {token}", "any-org")
 
     assert error.value.status_code == 503
 
@@ -257,7 +271,7 @@ def test_oidc_refuses_insecure_issuer_configuration(
     token = make_token(private_key)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, settings, f"Bearer {token}", "any-org")
+        auth.resolve_current_principal(seeded_session, settings, f"Bearer {token}", "any-org")
 
     assert error.value.status_code == 503
 
@@ -277,6 +291,6 @@ def test_oidc_jwks_outage_is_reported_as_service_unavailable(
     token = make_token(private_key)
 
     with pytest.raises(HTTPException) as error:
-        auth.get_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
+        auth.resolve_current_principal(seeded_session, oidc_settings, f"Bearer {token}", "any-org")
 
     assert error.value.status_code == 503

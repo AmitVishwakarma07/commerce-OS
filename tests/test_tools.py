@@ -1,14 +1,13 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from commerceos.auth import Principal, get_current_principal
 from commerceos.main import app
 from commerceos.models import Organization, ToolExecutionAudit
-from commerceos.tools.registry import ToolAccessError, registry
+from commerceos.tools.registry import registry
 
 
 def test_tool_catalog_exposes_only_read_only_typed_tools(client):
@@ -27,7 +26,7 @@ def test_tool_catalog_exposes_only_read_only_typed_tools(client):
     }
     assert all(item["read_only"] is True for item in definitions)
     assert all("properties" in item["input_schema"] for item in definitions)
-    assert all(item["allowed_roles"] == ["owner", "analyst"] for item in definitions)
+    assert all(item["allowed_roles"] == ["owner", "admin", "analyst", "viewer"] for item in definitions)
 
 
 def test_data_coverage_tool_returns_available_period_and_audit(client):
@@ -126,27 +125,25 @@ def test_unknown_sql_tool_is_denied_and_audited(client):
     assert audit["input_arguments"] == {}
 
 
-def test_registry_enforces_role_even_without_http_dependency(
-    seeded_session: Session,
-):
+def test_registry_allows_viewer_read_only_analytics(seeded_session: Session):
     organization = seeded_session.scalar(select(Organization).where(Organization.slug == "demo"))
     assert organization is not None
     principal = Principal("viewer", organization.id, "viewer")
 
-    with pytest.raises(ToolAccessError):
-        registry.invoke(
-            seeded_session,
-            principal,
-            "sales_summary",
-            {"start_date": "2025-03-01", "end_date": "2025-03-31"},
-        )
+    result = registry.invoke(
+        seeded_session,
+        principal,
+        "sales_summary",
+        {"start_date": "2025-03-01", "end_date": "2025-03-31"},
+    )
+    assert result is not None
 
     audit = seeded_session.scalar(
         select(ToolExecutionAudit).where(ToolExecutionAudit.user_subject == "viewer")
     )
     assert audit is not None
-    assert audit.outcome == "denied"
-    assert audit.error_code == "insufficient_role"
+    assert audit.outcome == "succeeded"
+    assert audit.error_code is None
 
 
 def test_audit_list_is_scoped_to_the_active_organization(client, seeded_session: Session):

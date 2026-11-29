@@ -70,7 +70,7 @@ ToolResult = (
     | InventoryHealthResponse
 )
 ToolFunction = Callable[[Session, str, BaseModel], ToolResult]
-ALL_ANALYTICS_ROLES = ("owner", "analyst")
+ALL_ANALYTICS_ROLES = ("owner", "admin", "analyst", "viewer")
 
 
 @dataclass(frozen=True)

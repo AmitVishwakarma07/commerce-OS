@@ -262,6 +262,8 @@ def preview_sales_csv(
             if placed_at.tzinfo is None or placed_at.utcoffset() is None:
                 raise CsvRowError("timezone_required", "placed_at must include a UTC offset.")
             placed_at = placed_at.astimezone(UTC)
+            if placed_at > datetime.now(UTC):
+                raise CsvRowError("future_order", "placed_at cannot be in the future.")
 
             order_status = (row["status"] or "").strip().lower()
             if order_status not in {"completed", "cancelled"}:

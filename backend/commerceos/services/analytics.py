@@ -1,10 +1,11 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from commerceos.models import InventorySnapshot, Order, OrderLine, Product, Store
+from commerceos.models import InventorySnapshot, Order, OrderLine, Organization, Product, Store
 from commerceos.schemas import (
     AnalyticsCoverageResponse,
     InventoryHealthResponse,
@@ -22,8 +23,8 @@ from commerceos.schemas import (
 )
 
 SALES_DEFINITION = (
-    "Completed order line price multiplied by quantity, less line discount; "
-    "excludes tax, shipping, refunds, and operating expenses."
+    "Gross sales is completed order line price multiplied by quantity; net sales subtracts "
+    "line discounts. Tax, shipping, refunds, and operating expenses are excluded."
 )
 PROFIT_DEFINITION = (
     "Gross profit equals net sales less cost of goods sold using each order line's cost snapshot "
@@ -43,20 +44,51 @@ def _gross_margin_pct(gross_profit: Decimal, net_sales: Decimal) -> Decimal | No
     return (gross_profit * Decimal(100) / net_sales).quantize(Decimal("0.01"))
 
 
-def _start_of_day(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=UTC)
+def _organization_timezone(session: Session, organization_id: str) -> ZoneInfo:
+    timezone_name = session.scalar(
+        select(Organization.reporting_timezone).where(Organization.id == organization_id)
+    )
+    if not timezone_name:
+        timezone_name = session.scalar(
+            select(Store.timezone)
+            .where(Store.organization_id == organization_id)
+            .order_by(Store.name, Store.id)
+            .limit(1)
+        )
+    try:
+        return ZoneInfo(timezone_name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
 
 
-def _end_exclusive(day: date) -> datetime:
-    return _start_of_day(day + timedelta(days=1))
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _local_date(value: datetime, timezone: ZoneInfo) -> date:
+    return _as_utc(value).astimezone(timezone).date()
+
+
+def _start_of_day(day: date, timezone: ZoneInfo) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=timezone).astimezone(UTC)
+
+
+def _end_exclusive(day: date, timezone: ZoneInfo) -> datetime:
+    return _start_of_day(day + timedelta(days=1), timezone)
 
 
 def sales_summary(
     session: Session, organization_id: str, start_date: date, end_date: date
 ) -> SalesAnalyticsResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     totals = (
         select(
             Order.currency.label("currency"),
+            func.coalesce(
+                func.sum(OrderLine.quantity * OrderLine.unit_price), Decimal("0.00")
+            ).label("gross_sales"),
+            func.coalesce(func.sum(OrderLine.discount), Decimal("0.00")).label("discounts"),
             func.coalesce(
                 func.sum(OrderLine.quantity * OrderLine.unit_price - OrderLine.discount),
                 Decimal("0.00"),
@@ -69,8 +101,9 @@ def sales_summary(
         .where(
             Store.organization_id == organization_id,
             Order.status == "completed",
-            Order.placed_at >= _start_of_day(start_date),
-            Order.placed_at < _end_exclusive(end_date),
+            Order.placed_at >= _start_of_day(start_date, timezone),
+            Order.placed_at < _end_exclusive(end_date, timezone),
+            Order.placed_at <= now,
         )
         .group_by(Order.currency)
         .order_by(Order.currency)
@@ -90,6 +123,8 @@ def profit_summary(
     start_date: date,
     end_date: date,
 ) -> ProfitAnalyticsResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     net_sales_expression = OrderLine.quantity * OrderLine.unit_price - OrderLine.discount
     cogs_expression = OrderLine.quantity * OrderLine.unit_cost_at_sale
     statement = (
@@ -107,8 +142,9 @@ def profit_summary(
             Store.organization_id == organization_id,
             Product.organization_id == organization_id,
             Order.status == "completed",
-            Order.placed_at >= _start_of_day(start_date),
-            Order.placed_at < _end_exclusive(end_date),
+            Order.placed_at >= _start_of_day(start_date, timezone),
+            Order.placed_at < _end_exclusive(end_date, timezone),
+            Order.placed_at <= now,
         )
         .group_by(Order.currency)
         .order_by(Order.currency)
@@ -143,12 +179,14 @@ def profit_trend(
     start_date: date,
     end_date: date,
 ) -> ProfitTrendResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     sales_expression = OrderLine.quantity * OrderLine.unit_price - OrderLine.discount
     cogs_expression = OrderLine.quantity * OrderLine.unit_cost_at_sale
-    sales_day = func.date(Order.placed_at).label("date")
+    placed_at = Order.placed_at.label("placed_at")
     statement = (
         select(
-            sales_day,
+            placed_at,
             Order.currency.label("currency"),
             func.sum(sales_expression).label("net_sales"),
             func.sum(cogs_expression).label("cost_of_goods_sold"),
@@ -160,21 +198,25 @@ def profit_trend(
             Store.organization_id == organization_id,
             Product.organization_id == organization_id,
             Order.status == "completed",
-            Order.placed_at >= _start_of_day(start_date),
-            Order.placed_at < _end_exclusive(end_date),
+            Order.placed_at >= _start_of_day(start_date, timezone),
+            Order.placed_at < _end_exclusive(end_date, timezone),
+            Order.placed_at <= now,
         )
-        .group_by(sales_day, Order.currency)
-        .order_by(sales_day, Order.currency)
+        .group_by(placed_at, Order.currency)
+        .order_by(placed_at, Order.currency)
     )
-    points: list[ProfitTrendPoint] = []
+    daily: dict[tuple[date, str], tuple[Decimal, Decimal]] = {}
     for row in session.execute(statement):
-        net_sales = row.net_sales
-        cogs = row.cost_of_goods_sold
+        key = (_local_date(row.placed_at, timezone), row.currency)
+        prior_sales, prior_cogs = daily.get(key, (Decimal("0.00"), Decimal("0.00")))
+        daily[key] = (prior_sales + row.net_sales, prior_cogs + row.cost_of_goods_sold)
+    points: list[ProfitTrendPoint] = []
+    for (day, currency), (net_sales, cogs) in sorted(daily.items()):
         gross_profit = net_sales - cogs
         points.append(
             ProfitTrendPoint(
-                date=row.date,
-                currency=row.currency,
+                date=day,
+                currency=currency,
                 net_sales=net_sales,
                 cost_of_goods_sold=cogs,
                 gross_profit=gross_profit,
@@ -190,27 +232,40 @@ def profit_trend(
 
 
 def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCoverageResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     sales_bounds = session.execute(
         select(func.min(Order.placed_at), func.max(Order.placed_at))
         .join(Store, Store.id == Order.store_id)
-        .where(Store.organization_id == organization_id, Order.status == "completed")
+        .where(
+            Store.organization_id == organization_id,
+            Order.status == "completed",
+            Order.placed_at <= now,
+        )
     ).one()
     inventory_latest = session.scalar(
         select(func.max(InventorySnapshot.observed_at))
         .join(Store, Store.id == InventorySnapshot.store_id)
-        .where(Store.organization_id == organization_id)
+        .where(
+            Store.organization_id == organization_id,
+            InventorySnapshot.observed_at <= now,
+        )
     )
     currencies = session.scalars(
         select(Order.currency)
         .join(Store, Store.id == Order.store_id)
-        .where(Store.organization_id == organization_id, Order.status == "completed")
+        .where(
+            Store.organization_id == organization_id,
+            Order.status == "completed",
+            Order.placed_at <= now,
+        )
         .distinct()
         .order_by(Order.currency)
     ).all()
     return AnalyticsCoverageResponse(
-        sales_start_date=sales_bounds[0].date() if sales_bounds[0] else None,
-        sales_end_date=sales_bounds[1].date() if sales_bounds[1] else None,
-        inventory_as_of=inventory_latest.date() if inventory_latest else None,
+        sales_start_date=_local_date(sales_bounds[0], timezone) if sales_bounds[0] else None,
+        sales_end_date=_local_date(sales_bounds[1], timezone) if sales_bounds[1] else None,
+        inventory_as_of=_local_date(inventory_latest, timezone) if inventory_latest else None,
         currencies=list(currencies),
     )
 
@@ -218,10 +273,12 @@ def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCover
 def sales_trend(
     session: Session, organization_id: str, start_date: date, end_date: date
 ) -> SalesTrendResponse:
-    sales_day = func.date(Order.placed_at).label("date")
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
+    placed_at = Order.placed_at.label("placed_at")
     statement = (
         select(
-            sales_day,
+            placed_at,
             Order.currency.label("currency"),
             func.sum(OrderLine.quantity * OrderLine.unit_price - OrderLine.discount).label(
                 "net_sales"
@@ -234,13 +291,34 @@ def sales_trend(
         .where(
             Store.organization_id == organization_id,
             Order.status == "completed",
-            Order.placed_at >= _start_of_day(start_date),
-            Order.placed_at < _end_exclusive(end_date),
+            Order.placed_at >= _start_of_day(start_date, timezone),
+            Order.placed_at < _end_exclusive(end_date, timezone),
+            Order.placed_at <= now,
         )
-        .group_by(sales_day, Order.currency)
-        .order_by(sales_day, Order.currency)
+        .group_by(placed_at, Order.currency)
+        .order_by(placed_at, Order.currency)
     )
-    points = [SalesTrendPoint.model_validate(row._mapping) for row in session.execute(statement)]
+    daily: dict[tuple[date, str], tuple[Decimal, int, int]] = {}
+    for row in session.execute(statement):
+        key = (_local_date(row.placed_at, timezone), row.currency)
+        prior_sales, prior_units, prior_orders = daily.get(
+            key, (Decimal("0.00"), 0, 0)
+        )
+        daily[key] = (
+            prior_sales + row.net_sales,
+            prior_units + row.units_sold,
+            prior_orders + row.orders_count,
+        )
+    points = [
+        SalesTrendPoint(
+            date=day,
+            currency=currency,
+            net_sales=net_sales,
+            units_sold=units_sold,
+            orders_count=orders_count,
+        )
+        for (day, currency), (net_sales, units_sold, orders_count) in sorted(daily.items())
+    ]
     return SalesTrendResponse(start_date=start_date, end_date=end_date, points=points)
 
 
@@ -251,6 +329,8 @@ def top_products(
     end_date: date,
     limit: int,
 ) -> TopProductsResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     statement = (
         select(
             Product.id.label("product_id"),
@@ -271,8 +351,9 @@ def top_products(
             Store.organization_id == organization_id,
             Product.organization_id == organization_id,
             Order.status == "completed",
-            Order.placed_at >= _start_of_day(start_date),
-            Order.placed_at < _end_exclusive(end_date),
+            Order.placed_at >= _start_of_day(start_date, timezone),
+            Order.placed_at < _end_exclusive(end_date, timezone),
+            Order.placed_at <= now,
         )
         .group_by(Product.id, Product.sku, Product.name, Product.category, Order.currency)
     )
@@ -303,13 +384,21 @@ def inventory_health(
     lookback_days: int,
     low_stock_days: float,
 ) -> InventoryHealthResponse:
+    timezone = _organization_timezone(session, organization_id)
+    now = datetime.now(UTC)
     latest_time = session.scalar(
         select(func.max(InventorySnapshot.observed_at))
         .join(Store, Store.id == InventorySnapshot.store_id)
-        .where(Store.organization_id == organization_id)
+        .where(
+            Store.organization_id == organization_id,
+            InventorySnapshot.observed_at <= now,
+        )
     )
-    effective_as_of = as_of or (latest_time.date() if latest_time else date.today())
-    cutoff = _end_exclusive(effective_as_of)
+    today = datetime.now(timezone).date()
+    effective_as_of = min(
+        as_of or (_local_date(latest_time, timezone) if latest_time else today), today
+    )
+    cutoff = _end_exclusive(effective_as_of, timezone)
 
     latest_rows = (
         select(
@@ -318,7 +407,11 @@ def inventory_health(
             func.max(InventorySnapshot.observed_at).label("observed_at"),
         )
         .join(Store, Store.id == InventorySnapshot.store_id)
-        .where(Store.organization_id == organization_id, InventorySnapshot.observed_at < cutoff)
+        .where(
+            Store.organization_id == organization_id,
+            InventorySnapshot.observed_at < cutoff,
+            InventorySnapshot.observed_at <= now,
+        )
         .group_by(InventorySnapshot.store_id, InventorySnapshot.product_id)
         .subquery()
     )
@@ -342,7 +435,9 @@ def inventory_health(
     )
     snapshots = list(session.execute(snapshot_query))
 
-    sales_start = _start_of_day(effective_as_of - timedelta(days=lookback_days - 1))
+    sales_start = _start_of_day(
+        effective_as_of - timedelta(days=lookback_days - 1), timezone
+    )
     sales_query = (
         select(
             Order.store_id,
@@ -356,6 +451,7 @@ def inventory_health(
             Order.status == "completed",
             Order.placed_at >= sales_start,
             Order.placed_at < cutoff,
+            Order.placed_at <= now,
         )
         .group_by(Order.store_id, OrderLine.product_id)
     )
@@ -366,11 +462,7 @@ def inventory_health(
     items: list[InventoryItem] = []
     for snapshot, store, product in snapshots:
         units_sold = sold_by_pair.get((store.id, product.id), 0)
-        snapshot_at = snapshot.observed_at
-        if snapshot_at.tzinfo is None:
-            snapshot_at = snapshot_at.replace(tzinfo=UTC)
-        else:
-            snapshot_at = snapshot_at.astimezone(UTC)
+        snapshot_at = _as_utc(snapshot.observed_at)
         available = max(snapshot.on_hand - snapshot.reserved, 0)
         if available == 0:
             days_of_cover, item_status = 0.0, "out_of_stock"

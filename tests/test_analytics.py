@@ -1,15 +1,17 @@
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from commerceos.auth import Principal, get_current_principal
+from commerceos.auth import Principal, get_current_principal, resolve_current_principal
 from commerceos.config import Settings
 from commerceos.main import app
 from commerceos.models import InventorySnapshot, Order, OrderLine, Organization, Product, Store
 from commerceos.seed import seed_synthetic_data
+from commerceos.services.analytics import analytics_coverage, sales_trend
 
 
 def test_sales_summary_returns_defined_currency_metrics(client):
@@ -19,13 +21,22 @@ def test_sales_summary_returns_defined_currency_metrics(client):
     )
 
     assert response.status_code == 200
+    export = client.get(
+        "/api/v1/analytics/sales/export.csv",
+        params={"start_date": "2025-03-01", "end_date": "2025-03-31"},
+    )
+    assert export.status_code == 200
+    assert export.headers["content-type"].startswith("text/csv")
     body = response.json()
     assert body["start_date"] == "2025-03-01"
     assert body["end_date"] == "2025-03-31"
-    assert "excludes tax, shipping, refunds" in body["definition"]
+    assert "Tax, shipping, refunds" in body["definition"]
     assert len(body["metrics_by_currency"]) == 1
     metric = body["metrics_by_currency"][0]
     assert metric["currency"] == "INR"
+    assert Decimal(metric["gross_sales"]) - Decimal(metric["discounts"]) == Decimal(
+        metric["net_sales"]
+    )
     assert Decimal(metric["net_sales"]) > 0
     assert metric["units_sold"] > 0
     assert metric["orders_count"] > 0
@@ -48,7 +59,7 @@ def test_profit_analytics_uses_cost_snapshot_and_keeps_currencies_separate(
         id=str(uuid4()),
         store_id=store.id,
         external_ref=f"PROFIT-{uuid4()}",
-        placed_at=datetime(2025, 3, 31, 20, tzinfo=UTC),
+        placed_at=datetime(2025, 3, 31, 16, tzinfo=UTC),
         status="completed",
         currency=store.currency,
     )
@@ -308,6 +319,54 @@ def test_seed_is_insert_once_and_repeatable(seeded_session: Session):
     assert before_orders == after_orders == 90
 
 
+def test_synthetic_seed_defaults_to_today_and_marks_demo_data(session: Session):
+    result = seed_synthetic_data(session, days=7)
+    latest_order = session.scalar(select(func.max(Order.placed_at)))
+    organization = session.scalar(select(Organization).where(Organization.slug == "demo"))
+
+    assert result["created"] is True
+    assert latest_order is not None
+    assert latest_order.date() == datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    assert organization is not None and organization.data_mode == "demo"
+
+
+def test_sales_coverage_and_trend_use_organization_timezone(seeded_session: Session):
+    organization = seeded_session.scalar(select(Organization).where(Organization.slug == "demo"))
+    store = seeded_session.scalar(select(Store).where(Store.name == "Demo Store"))
+    product = seeded_session.scalar(select(Product).where(Product.sku == "SKU-TEE-001"))
+    assert organization is not None and store is not None and product is not None
+    order = Order(
+        id=str(uuid4()),
+        store_id=store.id,
+        external_ref="TZ-BOUNDARY-001",
+        placed_at=datetime(2025, 3, 31, 20, tzinfo=UTC),
+        status="completed",
+        currency="INR",
+    )
+    seeded_session.add(order)
+    seeded_session.flush()
+    seeded_session.add(
+        OrderLine(
+            id=str(uuid4()),
+            order_id=order.id,
+            product_id=product.id,
+            quantity=1,
+            unit_price=Decimal("100.00"),
+            discount=Decimal("0.00"),
+            unit_cost_at_sale=Decimal("40.00"),
+        )
+    )
+    seeded_session.flush()
+
+    coverage = analytics_coverage(seeded_session, organization.id)
+    trend = sales_trend(
+        seeded_session, organization.id, date(2025, 4, 1), date(2025, 4, 1)
+    )
+
+    assert coverage.sales_end_date == date(2025, 4, 1)
+    assert any(point.date == date(2025, 4, 1) and point.orders_count == 1 for point in trend.points)
+
+
 def test_sales_rejects_inverted_date_range(client):
     response = client.get(
         "/api/v1/analytics/sales",
@@ -317,7 +376,7 @@ def test_sales_rejects_inverted_date_range(client):
     assert response.status_code == 422
 
 
-def test_sales_rejects_role_without_analytics_permission(client, seeded_session: Session):
+def test_viewer_role_can_read_analytics(client, seeded_session: Session):
     organization = seeded_session.scalar(select(Organization).where(Organization.slug == "demo"))
     assert organization is not None
     app.dependency_overrides[get_current_principal] = lambda: Principal(
@@ -329,11 +388,16 @@ def test_sales_rejects_role_without_analytics_permission(client, seeded_session:
         params={"start_date": "2025-03-01", "end_date": "2025-03-31"},
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 200
+    export = client.get(
+        "/api/v1/analytics/sales/export.csv",
+        params={"start_date": "2025-03-01", "end_date": "2025-03-31"},
+    )
+    assert export.status_code == 200
 
 
 def test_local_identity_resolves_seeded_membership(seeded_session: Session):
-    principal = get_current_principal(
+    principal = resolve_current_principal(
         seeded_session,
         Settings(
             environment="development",
@@ -351,7 +415,7 @@ def test_non_development_identity_is_not_enabled(seeded_session: Session):
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as error:
-        get_current_principal(
+        resolve_current_principal(
             seeded_session,
             Settings(
                 environment="production",

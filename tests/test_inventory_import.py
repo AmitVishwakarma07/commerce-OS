@@ -166,7 +166,7 @@ def test_inventory_csv_rejects_existing_observation_and_non_owner(client, seeded
     assert store is not None
     existing_observation = (
         CSV_HEADER
-        + "2025-03-31T23:59:00Z,SKU-TEE-001,90,0,0\n"
+        + "2025-03-31T18:29:00Z,SKU-TEE-001,90,0,0\n"
     )
     conflict = client.post(
         "/api/v1/imports/inventory/preview",

@@ -1,22 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { UserManager, WebStorageStateStore, type User } from "oidc-client-ts"
-import { getMyOrganizations, type OrganizationMembership } from "./api"
+import {
+  createWorkspace as createWorkspaceRequest,
+  getAccountSession,
+  getMyOrganizations,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  verifyEmail,
+  type NewWorkspace,
+  type OrganizationMembership,
+  type RegistrationResult,
+} from "./api"
 import { AuthContext, type AuthStatus, type CommerceAuth } from "./auth-context"
 
+type AuthMode = CommerceAuth["mode"]
 type AuthInitialState = {
   status: AuthStatus
+  mode: AuthMode
   accessToken: string | null
   displayName: string
   organizations: OrganizationMembership[]
   organizationId: string | null
   error: string | null
+  notice: string | null
 }
 
 const organizationStorageKey = "commerceos.organization-id"
 const authority = import.meta.env.VITE_OIDC_AUTHORITY?.trim() ?? ""
 const clientId = import.meta.env.VITE_OIDC_CLIENT_ID?.trim() ?? ""
 const oidcConfigured = Boolean(authority && clientId)
-const partialOidcConfig = Boolean(authority) !== Boolean(clientId)
 
 function createUserManager(): UserManager | null {
   if (!oidcConfigured) return null
@@ -45,20 +58,58 @@ function chooseOrganization(organizations: OrganizationMembership[]): string | n
 }
 
 function displayName(user: User | null): string {
-  if (!user) return "Local development"
+  if (!user) return "CommerceOS user"
   const name = user.profile.name ?? user.profile.email ?? user.profile.preferred_username
   return typeof name === "string" && name.trim() ? name : "CommerceOS user"
 }
 
+function withOrganizations(
+  mode: AuthMode,
+  userName: string,
+  accessToken: string | null,
+  organizations: OrganizationMembership[],
+  notice: string | null = null,
+): AuthInitialState {
+  const organizationId = chooseOrganization(organizations)
+  if (organizationId) window.sessionStorage.setItem(organizationStorageKey, organizationId)
+  return {
+    status: organizations.length ? "authenticated" : "onboarding",
+    mode,
+    accessToken,
+    displayName: userName,
+    organizations,
+    organizationId,
+    error: null,
+    notice,
+  }
+}
+
 async function initialize(manager: UserManager | null): Promise<AuthInitialState> {
-  if (partialOidcConfig) {
+  let notice: string | null = null
+  if (window.location.pathname === "/verify-email") {
+    const token = new URLSearchParams(window.location.search).get("token")
+    if (token) {
+      try {
+        const result = await verifyEmail(token)
+        notice = result.message
+      } catch (cause) {
+        notice = cause instanceof Error ? cause.message : "Could not verify that email link."
+      }
+    }
+    window.history.replaceState({}, document.title, "/")
+  }
+
+  try {
+    const accountSession = await getAccountSession()
+    if (accountSession) {
+      const organizations = await getMyOrganizations(null)
+      return withOrganizations("account", accountSession.user.full_name, null, organizations, notice)
+    }
+  } catch (cause) {
     return {
-      status: "error",
-      accessToken: null,
-      displayName: "",
-      organizations: [],
-      organizationId: null,
-      error: "Set both VITE_OIDC_AUTHORITY and VITE_OIDC_CLIENT_ID to enable browser sign-in.",
+      status: "error", mode: manager ? "oidc" : "account", accessToken: null,
+      displayName: "", organizations: [], organizationId: null,
+      error: cause instanceof Error ? cause.message : "Could not check your account session.", notice,
     }
   }
 
@@ -73,12 +124,8 @@ async function initialize(manager: UserManager | null): Promise<AuthInitialState
         }
         if (window.parent !== window) {
           return {
-            status: "anonymous",
-            accessToken: null,
-            displayName: "",
-            organizations: [],
-            organizationId: null,
-            error: null,
+            status: "anonymous", mode: "oidc", accessToken: null, displayName: "",
+            organizations: [], organizationId: null, error: null, notice,
           }
         }
       }
@@ -87,62 +134,63 @@ async function initialize(manager: UserManager | null): Promise<AuthInitialState
         await manager.removeUser()
         user = null
       }
-      if (!user?.access_token) {
-        return {
-          status: "anonymous",
-          accessToken: null,
-          displayName: "",
-          organizations: [],
-          organizationId: null,
-          error: null,
-        }
+      if (user?.access_token) {
+        const organizations = await getMyOrganizations(user.access_token)
+        return withOrganizations("oidc", displayName(user), user.access_token, organizations, notice)
       }
     }
 
-    const organizations = await getMyOrganizations(user?.access_token ?? null)
-    if (organizations.length === 0) {
-      return {
-        status: "error",
-        accessToken: user?.access_token ?? null,
-        displayName: displayName(user),
-        organizations,
-        organizationId: null,
-        error: "This account does not have access to a CommerceOS organization yet.",
-      }
-    }
-    const organizationId = chooseOrganization(organizations)
-    if (organizationId) window.sessionStorage.setItem(organizationStorageKey, organizationId)
     return {
-      status: "authenticated",
-      accessToken: user?.access_token ?? null,
-      displayName: displayName(user),
-      organizations,
-      organizationId,
+      status: "anonymous",
+      mode: manager ? "oidc" : "account",
+      accessToken: null,
+      displayName: "",
+      organizations: [],
+      organizationId: null,
       error: null,
+      notice,
     }
   } catch (cause) {
     return {
       status: "error",
+      mode: manager ? "oidc" : "account",
       accessToken: null,
       displayName: "",
       organizations: [],
       organizationId: null,
       error: cause instanceof Error ? cause.message : "Could not initialize CommerceOS identity.",
+      notice,
     }
   }
+}
+
+const initialState: AuthInitialState = {
+  status: "loading", mode: "account", accessToken: null, displayName: "",
+  organizations: [], organizationId: null, error: null, notice: null,
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const manager = useMemo(createUserManager, [])
   const initialization = useRef<Promise<AuthInitialState> | null>(null)
-  const [state, setState] = useState<AuthInitialState>({
-    status: "loading",
-    accessToken: null,
-    displayName: "",
-    organizations: [],
-    organizationId: null,
-    error: null,
-  })
+  const [state, setState] = useState<AuthInitialState>(initialState)
+
+  const refreshIdentity = useCallback(async (notice: string | null = null) => {
+    const accountSession = await getAccountSession()
+    if (accountSession) {
+      const organizations = await getMyOrganizations(null)
+      setState(withOrganizations("account", accountSession.user.full_name, null, organizations, notice))
+      return
+    }
+    if (manager) {
+      const user = await manager.getUser()
+      if (user?.access_token && user.expired === false) {
+        const organizations = await getMyOrganizations(user.access_token)
+        setState(withOrganizations("oidc", displayName(user), user.access_token, organizations, notice))
+        return
+      }
+    }
+    setState({ ...initialState, status: "anonymous", mode: manager ? "oidc" : "account", notice })
+  }, [manager])
 
   useEffect(() => {
     initialization.current ??= initialize(manager)
@@ -150,22 +198,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void initialization.current.then((initial) => {
       if (active) setState(initial)
     })
-    return () => {
-      active = false
-    }
+    return () => { active = false }
   }, [manager])
 
   useEffect(() => {
     if (!manager) return
     const removeUserLoaded = manager.events.addUserLoaded((user) => {
       if (!user.access_token || user.expired !== false) return
-      setState((current) => ({
-        ...current,
-        status: "authenticated",
-        accessToken: user.access_token,
-        displayName: displayName(user),
-        error: null,
-      }))
+      void getMyOrganizations(user.access_token).then((organizations) => {
+        setState(withOrganizations("oidc", displayName(user), user.access_token, organizations))
+      }).catch(() => setState((current) => ({ ...current, status: "error", error: "Could not load your organization access." })))
     })
     const removeUserUnloaded = manager.events.addUserUnloaded(() => {
       setState((current) => ({ ...current, status: "anonymous", accessToken: null }))
@@ -173,11 +215,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const removeTokenExpired = manager.events.addAccessTokenExpired(() => {
       setState((current) => ({ ...current, status: "anonymous", accessToken: null }))
     })
-    return () => {
-      removeUserLoaded()
-      removeUserUnloaded()
-      removeTokenExpired()
-    }
+    return () => { removeUserLoaded(); removeUserUnloaded(); removeTokenExpired() }
   }, [manager])
 
   const signIn = useCallback(async () => {
@@ -186,23 +224,80 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await manager.signinRedirect()
     } catch (cause) {
-      setState((current) => ({
-        ...current,
-        status: "error",
-        error: cause instanceof Error ? cause.message : "Could not start sign-in.",
-      }))
+      setState((current) => ({ ...current, status: "anonymous", error: cause instanceof Error ? cause.message : "Could not start sign-in." }))
     }
   }, [manager])
 
+  const signInWithPassword = useCallback(async (email: string, password: string, remember: boolean) => {
+    setState((current) => ({ ...current, status: "loading", error: null }))
+    try {
+      await loginAccount(email, password, remember)
+      await refreshIdentity()
+    } catch (cause) {
+      setState((current) => ({ ...current, status: "anonymous", error: cause instanceof Error ? cause.message : "Could not sign in." }))
+      throw cause
+    }
+  }, [refreshIdentity])
+
+  const register = useCallback(async (input: {
+    full_name: string; email: string; password: string; password_confirmation: string; accept_terms: boolean
+  }): Promise<RegistrationResult> => {
+    setState((current) => ({ ...current, status: "loading", error: null }))
+    try {
+      const result = await registerAccount(input)
+      if (result.verification_required) {
+        setState({ ...initialState, status: "anonymous", mode: "account", notice: "Check your email for a verification link." })
+      } else {
+        await refreshIdentity()
+      }
+      return result
+    } catch (cause) {
+      setState((current) => ({ ...current, status: "anonymous", error: cause instanceof Error ? cause.message : "Could not create your account." }))
+      throw cause
+    }
+  }, [refreshIdentity])
+
+  const createWorkspace = useCallback(async (workspace: NewWorkspace) => {
+    setState((current) => ({ ...current, status: "loading", error: null }))
+    try {
+      await createWorkspaceRequest(workspace)
+      await refreshIdentity("Your workspace is ready.")
+    } catch (cause) {
+      setState((current) => ({ ...current, status: "onboarding", error: cause instanceof Error ? cause.message : "Could not create the workspace." }))
+      throw cause
+    }
+  }, [refreshIdentity])
+
+  const continueToDemo = useCallback(async () => {
+    setState((current) => ({ ...current, status: "loading", error: null }))
+    try {
+      const organizations = await getMyOrganizations(null)
+      if (!organizations.length) throw new Error("Demo data is not seeded yet. Run the seed command, then try again.")
+      setState(withOrganizations("development", "Local demo", null, organizations))
+    } catch (cause) {
+      setState((current) => ({ ...current, status: "anonymous", error: cause instanceof Error ? cause.message : "Could not open the local demo." }))
+    }
+  }, [])
+
   const signOut = useCallback(async () => {
+    if (state.mode === "account") {
+      try { await logoutAccount() } finally {
+        setState({ ...initialState, status: "anonymous", mode: "account" })
+      }
+      return
+    }
+    if (state.mode === "development") {
+      setState({ ...initialState, status: "anonymous", mode: "account" })
+      return
+    }
     if (!manager) return
     try {
       await manager.signoutRedirect()
     } catch {
       await manager.removeUser()
-      setState((current) => ({ ...current, status: "anonymous", accessToken: null }))
+      setState({ ...initialState, status: "anonymous", mode: "oidc" })
     }
-  }, [manager])
+  }, [manager, state.mode])
 
   const selectOrganization = useCallback((organizationId: string) => {
     if (!state.organizations.some((organization) => organization.organization_id === organizationId)) return
@@ -212,11 +307,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<CommerceAuth>(() => ({
     ...state,
-    mode: manager ? "oidc" : "development",
     signIn,
+    signInWithPassword,
+    register,
+    createWorkspace,
+    continueToDemo,
     signOut,
     selectOrganization,
-  }), [manager, selectOrganization, signIn, signOut, state])
+  }), [state, signIn, signInWithPassword, register, createWorkspace, continueToDemo, signOut, selectOrganization])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

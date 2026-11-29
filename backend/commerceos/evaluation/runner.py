@@ -8,11 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from commerceos.agents.analyst import AgentError, CommerceAnalyst
-from commerceos.auth import Principal, get_current_principal
+from commerceos.auth import Principal, resolve_current_principal
 from commerceos.config import get_settings
 from commerceos.db import SessionLocal
-from commerceos.evaluation.cases import COMMERCE_ANALYST_CASES, EvaluationCase
+from commerceos.evaluation.cases import EvaluationCase, cases_for_period
 from commerceos.models import AgentRunAudit, ToolExecutionAudit
+from commerceos.services.analytics import analytics_coverage
 
 
 def _arguments_match(actual: dict[str, Any], expected: dict[str, object]) -> bool:
@@ -125,11 +126,15 @@ def main() -> int:
         parser.error("This evaluation runner requires the local development identity.")
 
     with SessionLocal() as session:
-        principal = get_current_principal(session, settings)
+        principal = resolve_current_principal(session, settings)
+        coverage = analytics_coverage(session, principal.organization_id)
+        if not coverage.sales_start_date or not coverage.sales_end_date:
+            parser.error("Seed the demo workspace with sales data before running evaluations.")
+        cases = cases_for_period(coverage.sales_start_date, coverage.sales_end_date)
         report = evaluate_cases(
             session,
             principal,
-            COMMERCE_ANALYST_CASES,
+            cases,
             analyst_factory=lambda: CommerceAnalyst(settings=settings),
         )
 

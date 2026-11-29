@@ -2,13 +2,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated, Any
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from commerceos.config import Settings, get_settings
 from commerceos.db import get_session
 from commerceos.models import Membership, Organization
+from commerceos.services.accounts import resolve_account_session, validate_csrf
 
 
 @dataclass(frozen=True)
@@ -116,20 +117,33 @@ def _authenticated_subject(settings: Settings, authorization: str | None) -> str
 
 
 def get_authenticated_subject(
+    request: Request,
+    session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
     authorization: Annotated[str | None, Header()] = None,
 ) -> str:
     """Authenticate a user without selecting a tenant, for membership discovery."""
+    account = resolve_account_session(session, request)
+    if account is not None:
+        return f"account:{account[1].id}"
     return _authenticated_subject(settings, authorization)
 
 
-def get_current_principal(
-    session: Session = Depends(get_session),
-    settings: Settings = Depends(get_settings),
-    authorization: Annotated[str | None, Header()] = None,
-    organization_id: Annotated[str | None, Header(alias="X-Organization-ID")] = None,
+def resolve_current_principal(
+    session: Session,
+    settings: Settings,
+    authorization: str | None = None,
+    organization_id: str | None = None,
+    request: Request | None = None,
 ) -> Principal:
-    if settings.environment == "development":
+    account = resolve_account_session(session, request) if request is not None else None
+    if account is not None:
+        account_session, user = account
+        assert request is not None
+        if request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+            validate_csrf(request, account_session)
+        subject = f"account:{user.id}"
+    elif settings.environment == "development":
         row = session.execute(
             select(Membership, Organization)
             .join(Organization, Organization.id == Membership.organization_id)
@@ -146,8 +160,9 @@ def get_current_principal(
 
         membership, organization = row
         return Principal(membership.user_subject, organization.id, membership.role)
+    else:
+        subject = _authenticated_subject(settings, authorization)
 
-    subject = _authenticated_subject(settings, authorization)
     if not organization_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -172,9 +187,25 @@ def get_current_principal(
     return Principal(membership.user_subject, organization.id, membership.role)
 
 
+def get_current_principal(
+    request: Request,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    authorization: Annotated[str | None, Header()] = None,
+    organization_id: Annotated[str | None, Header(alias="X-Organization-ID")] = None,
+) -> Principal:
+    return resolve_current_principal(session, settings, authorization, organization_id, request)
+
+
 def require_analyst(principal: Principal = Depends(get_current_principal)) -> Principal:
-    if principal.role not in {"owner", "analyst"}:
+    if principal.role not in {"owner", "admin", "analyst", "viewer"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role.")
+    return principal
+
+
+def require_admin(principal: Principal = Depends(get_current_principal)) -> Principal:
+    if principal.role not in {"owner", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
     return principal
 
 

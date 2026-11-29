@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from commerceos.auth import Principal, require_analyst
@@ -23,6 +23,7 @@ from commerceos.services.analytics import (
     sales_trend,
     top_products,
 )
+from commerceos.services.sales_export import sales_report_csv
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
@@ -44,8 +45,8 @@ def read_analytics_coverage(
 
 @router.get("/sales", response_model=SalesAnalyticsResponse)
 def read_sales_summary(
-    start_date: date = Query(..., description="First included UTC order date."),
-    end_date: date = Query(..., description="Last included order date."),
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> SalesAnalyticsResponse:
@@ -53,10 +54,26 @@ def read_sales_summary(
     return sales_summary(session, principal.organization_id, start_date, end_date)
 
 
+@router.get("/sales/export.csv", response_class=Response)
+def export_sales_report(
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_analyst),
+) -> Response:
+    _validate_date_window(start_date, end_date)
+    filename = f"commerceos-sales-{start_date.isoformat()}-to-{end_date.isoformat()}.csv"
+    return Response(
+        content=sales_report_csv(session, principal.organization_id, start_date, end_date),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/profit", response_model=ProfitAnalyticsResponse)
 def read_profit_summary(
-    start_date: date = Query(..., description="First included UTC order date."),
-    end_date: date = Query(..., description="Last included order date."),
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> ProfitAnalyticsResponse:
@@ -66,8 +83,8 @@ def read_profit_summary(
 
 @router.get("/profit/trend", response_model=ProfitTrendResponse)
 def read_profit_trend(
-    start_date: date = Query(..., description="First included UTC order date."),
-    end_date: date = Query(..., description="Last included order date."),
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> ProfitTrendResponse:
@@ -77,8 +94,8 @@ def read_profit_trend(
 
 @router.get("/sales/trend", response_model=SalesTrendResponse)
 def read_sales_trend(
-    start_date: date = Query(..., description="First included UTC order date."),
-    end_date: date = Query(..., description="Last included UTC order date."),
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> SalesTrendResponse:
@@ -88,8 +105,8 @@ def read_sales_trend(
 
 @router.get("/products/top", response_model=TopProductsResponse)
 def read_top_products(
-    start_date: date = Query(..., description="First included UTC order date."),
-    end_date: date = Query(..., description="Last included UTC order date."),
+    start_date: date = Query(..., description="First included organization-local order date."),
+    end_date: date = Query(..., description="Last included organization-local order date."),
     limit: int = Query(default=5, ge=1, le=20),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
@@ -100,7 +117,9 @@ def read_top_products(
 
 @router.get("/inventory/health", response_model=InventoryHealthResponse)
 def read_inventory_health(
-    as_of: date | None = Query(default=None, description="UTC inventory date; defaults to latest."),
+    as_of: date | None = Query(
+        default=None, description="Organization-local inventory date; defaults to latest."
+    ),
     lookback_days: int = Query(default=30, ge=1, le=180),
     low_stock_days: float = Query(default=7.0, gt=0, le=90),
     session: Session = Depends(get_session),

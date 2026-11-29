@@ -14,6 +14,7 @@ flowchart LR
   Proxy -->|/api routes| API[FastAPI modular monolith]
   API --> Identity[Identity and membership]
   API --> Imports[Owner CSV imports]
+  API --> Stocktakes[Audited stocktakes]
   API --> Analytics[Deterministic analytics services]
   API --> Tools[Allowlisted read-only tools]
   Tools --> Analytics
@@ -30,13 +31,14 @@ The API is a modular monolith. FastAPI routes handle HTTP concerns; services own
 | Module | Responsibility |
 | --- | --- |
 | `api/identity.py`, `auth.py` | Resolve organization memberships and roles from authenticated identity plus database membership. |
-| `api/imports.py`, `services/*_import.py` | Owner-only CSV preview/commit, strict validation, atomic writes, and tenant-scoped import history. |
+| `api/imports.py`, `services/*_import.py` | Owner/admin CSV preview/commit, strict validation, atomic writes, and tenant-scoped import history. |
+| `api/inventory.py`, `services/stocktakes.py` | Owner/admin physical counts, append-only inventory snapshots, and actor/reason audit history. |
 | `services/analytics.py`, `api/analytics.py` | Deterministic sales, gross-profit, product, coverage, and inventory calculations. |
 | `tools/registry.py`, `tools/contracts.py` | Typed allowlist, validated arguments, role checks, result summaries, and tool audit records. |
 | `agents/analyst.py`, `agents/provider.py` | Single-turn provider orchestration; the model can request only registered read-only tools. |
 | `evaluation/` | Fixed synthetic cases to measure tool selection, arguments, latency, and execution outcome. |
 
-An organization owns memberships, products, and stores. Stores own orders and inventory snapshots. Orders own line items; each line preserves unit cost at sale so later catalog edits do not rewrite gross-profit history. Inventory snapshots are append-only and unique per store, product, and observation time. Import batches retain the source digest and audit metadata, not the uploaded file.
+An organization owns memberships, products, and stores. Stores own orders and inventory snapshots. Orders own line items; each line preserves unit cost at sale so later catalog edits do not rewrite gross-profit history. Inventory snapshots are append-only and unique per store, product, and observation time. CSV imports retain the source digest and audit metadata, not the uploaded file. A manual stocktake adds a linked audit record with the actor, reason, previous values, and new values; retries with the same request ID and payload return the original record.
 
 ## Deterministic business rules
 
@@ -45,7 +47,7 @@ An organization owns memberships, products, and stores. Stores own orders and in
 - Metrics stay grouped by currency. CommerceOS does not invent foreign-exchange rates.
 - Available inventory is on-hand less reserved, floored at zero. Incoming inventory is reported separately.
 - Days of cover uses completed units sold during the requested window and is not a forecast.
-- Dates are interpreted in UTC. Definitions and known exclusions travel with API responses.
+- Order and inventory dates are filtered and grouped in each organization's reporting time zone; timestamps remain stored in UTC. Definitions and known exclusions travel with API responses.
 
 These calculations run in application code and SQLAlchemy queries, never in the language model.
 
@@ -59,8 +61,8 @@ No AI action or human-approval workflow is implemented in this MVP. If future ve
 
 ## Security boundaries
 
-- Production and test API access uses RS256 OIDC tokens; role and tenant access come from database membership, not token role claims.
-- Every analytics, import, history, and tool query is scoped to the principal's organization. CSV write operations are owner-only.
+- Production and test API access uses native account sessions or RS256 OIDC tokens; role and tenant access come from database membership, not token role claims.
+- Every analytics, import, stocktake, history, and tool query is scoped to the principal's organization. CSV writes and manual stocktakes require the owner or admin role; all four roles can read analytics and invoke read-only tools.
 - CSV imports enforce size and row limits, strict schemas, business validation, atomic commits, and exact-file idempotence.
 - Tool errors avoid storing malformed raw arguments. The analyst treats user and tool content as data rather than instructions.
 - Local Compose binds published ports to loopback and defaults to the development identity. Do not expose that mode to an untrusted network.

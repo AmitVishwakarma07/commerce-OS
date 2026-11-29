@@ -19,6 +19,14 @@ class Settings(BaseSettings):
     development_user: str = "local-owner"
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-5.5"
+    session_secret: SecretStr | None = None
+    app_base_url: str = "http://127.0.0.1:5173"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from_email: str | None = None
+    smtp_starttls: bool = True
     auth_issuer: str | None = None
     auth_audience: str | None = None
     auth_jwks_url: str | None = None

@@ -2,6 +2,7 @@ import argparse
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -26,6 +27,8 @@ PRODUCTS = (
 DEMO_SLUG = "demo"
 DEMO_USER = "local-owner"
 DEMO_CURRENCY = "INR"
+DEMO_TIMEZONE = "Asia/Kolkata"
+DEMO_ZONE = ZoneInfo(DEMO_TIMEZONE)
 
 
 def stable_id(key: str) -> str:
@@ -35,7 +38,7 @@ def stable_id(key: str) -> str:
 def seed_synthetic_data(
     session: Session,
     *,
-    end_date: date = date(2025, 3, 31),
+    end_date: date | None = None,
     days: int = 90,
 ) -> dict[str, str | int | bool]:
     if days < 1 or days > 730:
@@ -54,18 +57,21 @@ def seed_synthetic_data(
         )
         return {"created": False, "organization_id": existing.id, "orders": order_count}
 
+    end_date = end_date or datetime.now(DEMO_ZONE).date()
     first_day = end_date - timedelta(days=days - 1)
     organization = Organization(
         id=stable_id("organization:demo"),
         slug=DEMO_SLUG,
         name="CommerceOS Demo Shop",
+        data_mode="demo",
+        reporting_timezone=DEMO_TIMEZONE,
         created_at=datetime.combine(first_day, time.min, tzinfo=UTC),
     )
     store = Store(
         id=stable_id("store:demo:main"),
         organization_id=organization.id,
         name="Demo Store",
-        timezone="Asia/Kolkata",
+        timezone=DEMO_TIMEZONE,
         currency=DEMO_CURRENCY,
     )
     products = [
@@ -94,7 +100,9 @@ def seed_synthetic_data(
             id=order_id,
             store_id=store.id,
             external_ref=f"SYN-{order_day.strftime('%Y%m%d')}",
-            placed_at=datetime.combine(order_day, time(hour=12 + day_index % 8), tzinfo=UTC),
+            placed_at=datetime.combine(
+                order_day, time(hour=12 + day_index % 8), tzinfo=DEMO_ZONE
+            ).astimezone(UTC),
             status=order_status,
             currency=DEMO_CURRENCY,
         )
@@ -128,7 +136,7 @@ def seed_synthetic_data(
             for product_index, quantity in enumerate(quantities):
                 on_hand[product_index] = max(on_hand[product_index] - quantity, 0)
 
-        observed_at = datetime.combine(order_day, time(23, 59), tzinfo=UTC)
+        observed_at = datetime.combine(order_day, time(23, 59), tzinfo=DEMO_ZONE).astimezone(UTC)
         for product_index, product in enumerate(products):
             if on_hand[product_index] < 45:
                 on_hand[product_index] += 80
@@ -150,7 +158,7 @@ def seed_synthetic_data(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Insert deterministic CommerceOS demo data.")
-    parser.add_argument("--end-date", type=date.fromisoformat, default=date(2025, 3, 31))
+    parser.add_argument("--end-date", type=date.fromisoformat)
     parser.add_argument("--days", type=int, default=90)
     args = parser.parse_args()
 

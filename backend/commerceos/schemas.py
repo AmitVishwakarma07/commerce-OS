@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class SalesCurrencyMetric(BaseModel):
     currency: str
+    gross_sales: Decimal
+    discounts: Decimal
     net_sales: Decimal
     units_sold: int
     orders_count: int

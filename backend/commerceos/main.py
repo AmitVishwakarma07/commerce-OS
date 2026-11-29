@@ -2,9 +2,11 @@ from fastapi import Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from commerceos.api.accounts import router as accounts_router
 from commerceos.api.analytics import router as analytics_router
 from commerceos.api.identity import router as identity_router
 from commerceos.api.imports import router as imports_router
+from commerceos.api.inventory import router as inventory_router
 from commerceos.api.tools import router as tools_router
 from commerceos.db import get_session
 
@@ -14,7 +16,9 @@ app = FastAPI(
     description="Local-first commerce sales, profitability, and inventory analytics.",
 )
 app.include_router(analytics_router)
+app.include_router(accounts_router)
 app.include_router(identity_router)
+app.include_router(inventory_router)
 app.include_router(imports_router)
 app.include_router(tools_router)
 
