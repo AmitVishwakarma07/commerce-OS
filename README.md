@@ -39,6 +39,8 @@ In PowerShell, from the repository root:
 
 Open `http://127.0.0.1:8080`; API docs are at `http://127.0.0.1:8000/docs`. Compose applies Alembic migrations before starting the API. The seed command is separate and idempotent. Set OIDC values in `.env` before building the frontend if you want to try browser sign-in; changing VITE OIDC values requires rebuilding the frontend image.
 
+The container excludes the optional OpenAI SDK by default. To use the analyst with Compose, set `COMMERCEOS_DOCKER_ENABLE_AI=true` and `COMMERCEOS_OPENAI_API_KEY` in `.env`, then rebuild with `docker compose up --build -d`.
+
 `docker compose down` stops the stack and keeps the database volume. `docker compose down --volumes` also deletes the local PostgreSQL data. The sample database password and development identity are for local use; configure real credentials and production OIDC before deploying outside localhost.
 
 The synthetic seed is deterministic and insert-once. It creates 90 days ending on 2025-03-31 by default; the dashboard reads available date coverage and selects the latest 30 days. Repeat seed runs detect the existing demo organization and do not duplicate or overwrite its data. Use `--end-date YYYY-MM-DD` and `--days N` against a fresh database to choose a different period.

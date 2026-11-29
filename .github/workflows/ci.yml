@@ -105,6 +105,10 @@ jobs:
           fi
       - name: Run the demo seed inside the container
         run: docker compose exec -T api python -m commerceos.seed
+      - name: Build the optional AI-enabled API image
+        env:
+          COMMERCEOS_DOCKER_ENABLE_AI: "true"
+        run: docker compose build api
       - name: Stop containers and remove the CI database
         if: always()
         run: docker compose down --volumes --remove-orphans

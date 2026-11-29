@@ -30,6 +30,8 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+      args:
+        COMMERCEOS_DOCKER_ENABLE_AI: "${COMMERCEOS_DOCKER_ENABLE_AI:-false}"
     environment:
       COMMERCEOS_ENVIRONMENT: ${COMMERCEOS_ENVIRONMENT:-development}
       COMMERCEOS_DATABASE_URL: postgresql+psycopg://commerceos:${COMMERCEOS_DB_PASSWORD}@db:5432/commerceos

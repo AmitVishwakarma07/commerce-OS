@@ -12,7 +12,12 @@ RUN groupadd --system commerceos \
 COPY pyproject.toml README.md alembic.ini ./
 COPY backend ./backend
 
-RUN pip install --no-cache-dir .
+ARG COMMERCEOS_DOCKER_ENABLE_AI=false
+RUN if [ "$COMMERCEOS_DOCKER_ENABLE_AI" = "true" ]; then \
+        pip install --no-cache-dir ".[ai]"; \
+    else \
+        pip install --no-cache-dir .; \
+    fi
 
 USER commerceos
 EXPOSE 8000
