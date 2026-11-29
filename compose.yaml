@@ -1,0 +1,75 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: commerceos
+      POSTGRES_USER: commerceos
+      POSTGRES_PASSWORD: ${COMMERCEOS_DB_PASSWORD:?set COMMERCEOS_DB_PASSWORD in .env}
+    volumes:
+      - commerceos-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U commerceos -d commerceos"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      COMMERCEOS_DATABASE_URL: postgresql+psycopg://commerceos:${COMMERCEOS_DB_PASSWORD}@db:5432/commerceos
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      COMMERCEOS_ENVIRONMENT: ${COMMERCEOS_ENVIRONMENT:-development}
+      COMMERCEOS_DATABASE_URL: postgresql+psycopg://commerceos:${COMMERCEOS_DB_PASSWORD}@db:5432/commerceos
+      COMMERCEOS_DEVELOPMENT_ORGANIZATION: ${COMMERCEOS_DEVELOPMENT_ORGANIZATION:-demo}
+      COMMERCEOS_DEVELOPMENT_USER: ${COMMERCEOS_DEVELOPMENT_USER:-local-owner}
+      COMMERCEOS_OPENAI_API_KEY: ${COMMERCEOS_OPENAI_API_KEY:-}
+      COMMERCEOS_OPENAI_MODEL: ${COMMERCEOS_OPENAI_MODEL:-gpt-5.5}
+      COMMERCEOS_AUTH_ISSUER: ${COMMERCEOS_AUTH_ISSUER:-}
+      COMMERCEOS_AUTH_AUDIENCE: ${COMMERCEOS_AUTH_AUDIENCE:-}
+      COMMERCEOS_AUTH_JWKS_URL: ${COMMERCEOS_AUTH_JWKS_URL:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_OIDC_AUTHORITY: ${VITE_OIDC_AUTHORITY:-}
+        VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:-}
+        VITE_OIDC_SCOPE: ${VITE_OIDC_SCOPE:-openid profile email}
+        VITE_OIDC_API_RESOURCE: ${VITE_OIDC_API_RESOURCE:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    restart: unless-stopped
+
+volumes:
+  commerceos-postgres:

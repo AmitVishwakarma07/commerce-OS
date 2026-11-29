@@ -1,0 +1,629 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import {
+  askAnalyst,
+  getCoverage,
+  getDashboardData,
+  type AnalyticsCoverage,
+  type AnalystAnswer,
+  type DashboardData,
+  type InventoryItem,
+  type SalesTrendPoint,
+} from "./api"
+import { useCommerceAuth } from "./useCommerceAuth"
+import { ProductImportPanel } from "./ProductImportPanel"
+import { SalesImportPanel } from "./SalesImportPanel"
+import { InventoryImportPanel } from "./InventoryImportPanel"
+import { AnalystAuditPanel } from "./AnalystAuditPanel"
+import "./App.css"
+
+type DateRange = { start: string; end: string }
+
+function shiftDate(value: string, offset: number): string {
+  const date = new Date(`${value}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + offset)
+  return date.toISOString().slice(0, 10)
+}
+
+function currencyValue(value: string | number, currency: string): string {
+  const amount = Number(value)
+  try {
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount)
+  } catch {
+    return `${currency} ${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(amount)}`
+  }
+}
+
+function compactValue(value: number, currency: string): string {
+  return `${currency} ${new Intl.NumberFormat("en-IN", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(value)}`
+}
+
+function shortDate(value: string): string {
+  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" })
+    .format(new Date(`${value}T00:00:00Z`))
+}
+
+function fullDate(value: string): string {
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(`${value}T00:00:00Z`))
+}
+
+function Glyph({ name }: { name: "overview" | "sales" | "inventory" | "spark" | "arrow" }) {
+  const paths = {
+    overview: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
+    sales: <><path d="M4 19V5" /><path d="M4 19h17" /><path d="m7 15 4-4 3 2 6-7" /><path d="M16 6h4v4" /></>,
+    inventory: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5" /><path d="m3 16 9 5 9-5" /></>,
+    spark: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></>,
+    arrow: <><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>,
+  }
+  return <svg aria-hidden="true" viewBox="0 0 24 24" className="glyph" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>
+}
+
+function SalesChart({ points, currency }: { points: SalesTrendPoint[]; currency: string }) {
+  const values = points.map((point) => Number(point.net_sales))
+  if (points.length === 0) {
+    return <div className="chart-empty">No completed sales in this date range.</div>
+  }
+
+  const width = 760
+  const height = 250
+  const left = 70
+  const right = 18
+  const top = 18
+  const bottom = 36
+  const plotWidth = width - left - right
+  const plotHeight = height - top - bottom
+  const max = Math.max(...values, 1)
+  const pointsOnChart = values.map((value, index) => {
+    const x = left + (values.length === 1 ? plotWidth / 2 : (index / (values.length - 1)) * plotWidth)
+    const y = top + plotHeight - (value / max) * plotHeight
+    return { x, y, value, date: points[index].date }
+  })
+  const line = pointsOnChart.map(({ x, y }) => `${x},${y}`).join(" ")
+  const area = `${left},${top + plotHeight} ${line} ${left + plotWidth},${top + plotHeight}`
+  const labels = [points[0], points[Math.floor((points.length - 1) / 2)], points[points.length - 1]]
+
+  return (
+    <div className="chart-wrap">
+      <svg className="sales-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Daily net sales in ${currency}`}>
+        <defs>
+          <linearGradient id="sales-fill" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#6b5ce7" stopOpacity=".22" />
+            <stop offset="100%" stopColor="#6b5ce7" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {[0, 1, 2, 3].map((step) => {
+          const y = top + (plotHeight / 3) * step
+          const value = max * (1 - step / 3)
+          return (
+            <g key={step}>
+              <line x1={left} x2={width - right} y1={y} y2={y} className="chart-grid" />
+              <text x={left - 12} y={y + 4} textAnchor="end" className="chart-axis-label">{compactValue(value, currency)}</text>
+            </g>
+          )
+        })}
+        <polygon points={area} fill="url(#sales-fill)" />
+        <polyline points={line} fill="none" className="chart-line" />
+        {pointsOnChart.filter((_, index) => index === 0 || index === pointsOnChart.length - 1 || index % 5 === 0).map((point) => (
+          <circle key={point.date} cx={point.x} cy={point.y} r="3.5" className="chart-point">
+            <title>{`${fullDate(point.date)} · ${currencyValue(point.value, currency)}`}</title>
+          </circle>
+        ))}
+        {labels.map((point, index) => {
+          const x = index === 0 ? left : index === 1 ? left + plotWidth / 2 : left + plotWidth
+          return <text key={`${point.date}-${index}`} x={x} y={height - 8} textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"} className="chart-axis-label">{shortDate(point.date)}</text>
+        })}
+      </svg>
+    </div>
+  )
+}
+
+function statusLabel(status: InventoryItem["status"]): string {
+  return {
+    out_of_stock: "Out of stock",
+    no_recent_demand: "No recent demand",
+    low_stock: "Low stock",
+    healthy: "Healthy",
+  }[status]
+}
+
+function App() {
+  const identity = useCommerceAuth()
+  const credentials = useMemo(() => ({
+    accessToken: identity.accessToken,
+    organizationId: identity.organizationId,
+  }), [identity.accessToken, identity.organizationId])
+  const [coverage, setCoverage] = useState<AnalyticsCoverage | null>(null)
+  const [report, setReport] = useState<DashboardData | null>(null)
+  const [startDate, setStartDate] = useState("")
+  const [endDate, setEndDate] = useState("")
+  const [currency, setCurrency] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [analystQuestion, setAnalystQuestion] = useState("")
+  const [analystAnswer, setAnalystAnswer] = useState<AnalystAnswer | null>(null)
+  const [analystLoading, setAnalystLoading] = useState(false)
+  const [analystError, setAnalystError] = useState<string | null>(null)
+  const [dataRefreshKey, setDataRefreshKey] = useState(0)
+  const requestController = useRef<AbortController | null>(null)
+
+  const refreshAfterImport = useCallback(() => {
+    setDataRefreshKey((value) => value + 1)
+  }, [])
+
+  const loadDashboard = useCallback(async (range: DateRange, inventoryAsOf: string | null) => {
+    requestController.current?.abort()
+    const controller = new AbortController()
+    requestController.current = controller
+    setLoading(true)
+    setError(null)
+    try {
+      const next = await getDashboardData(range.start, range.end, inventoryAsOf, credentials, controller.signal)
+      setReport(next)
+    } catch (cause) {
+      if (!(cause instanceof Error && cause.name === "AbortError")) {
+        setError(cause instanceof Error ? cause.message : "Could not load dashboard data.")
+      }
+    } finally {
+      if (requestController.current === controller) setLoading(false)
+    }
+  }, [credentials])
+
+  useEffect(() => {
+    if (identity.status !== "authenticated" || !identity.organizationId) return
+    const controller = new AbortController()
+    async function initialize() {
+      setLoading(true)
+      setCoverage(null)
+      setReport(null)
+      setCurrency("")
+      setError(null)
+      setAnalystAnswer(null)
+      try {
+        const available = await getCoverage(credentials, controller.signal)
+        if (controller.signal.aborted) return
+        setCoverage(available)
+        if (!available.sales_start_date || !available.sales_end_date) {
+          setLoading(false)
+          return
+        }
+        const end = available.sales_end_date
+        const start = [available.sales_start_date, shiftDate(end, -29)].sort().at(-1)!
+        setStartDate(start)
+        setEndDate(end)
+        await loadDashboard({ start, end }, available.inventory_as_of)
+      } catch (cause) {
+        if (!(cause instanceof Error && cause.name === "AbortError")) {
+          setError(cause instanceof Error ? cause.message : "Could not load dashboard data.")
+          setLoading(false)
+        }
+      }
+    }
+    void initialize()
+    return () => {
+      controller.abort()
+      requestController.current?.abort()
+    }
+  }, [credentials, dataRefreshKey, identity.organizationId, identity.status, loadDashboard])
+
+  const chosenCurrency = currency || report?.summary.metrics_by_currency[0]?.currency || coverage?.currencies[0] || "INR"
+  const metric = report?.summary.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const profitMetric = report?.profit.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const trend = useMemo(
+    () => report?.trend.filter((point) => point.currency === chosenCurrency) ?? [],
+    [report, chosenCurrency],
+  )
+  const products = useMemo(
+    () => report?.products.filter((product) => product.currency === chosenCurrency) ?? [],
+    [report, chosenCurrency],
+  )
+  const inventoryItems = useMemo(() => {
+    const rank: Record<InventoryItem["status"], number> = {
+      out_of_stock: 0,
+      low_stock: 1,
+      healthy: 2,
+      no_recent_demand: 3,
+    }
+    return [...(report?.inventory.items ?? [])].sort((a, b) => {
+      const priority = rank[a.status] - rank[b.status]
+      if (priority !== 0) return priority
+      return (a.days_of_cover ?? Number.POSITIVE_INFINITY) - (b.days_of_cover ?? Number.POSITIVE_INFINITY)
+    })
+  }, [report])
+  const lowStockCount = inventoryItems.filter((item) => item.status === "low_stock" || item.status === "out_of_stock").length
+  const avgOrderValue = metric && metric.orders_count > 0 ? Number(metric.net_sales) / metric.orders_count : 0
+
+  function applyRange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!coverage?.sales_end_date || !startDate || !endDate) return
+    if (startDate > endDate) {
+      setError("Start date must be on or before end date.")
+      return
+    }
+    if (startDate < (coverage.sales_start_date ?? startDate) || endDate > (coverage.sales_end_date ?? endDate)) {
+      setError("Choose dates inside the available synthetic data period.")
+      return
+    }
+    void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of)
+  }
+
+  function applyPreset(days: number | "all") {
+    if (!coverage?.sales_start_date || !coverage.sales_end_date) return
+    const end = coverage.sales_end_date
+    const start = days === "all"
+      ? coverage.sales_start_date
+      : [coverage.sales_start_date, shiftDate(end, -(days - 1))].sort().at(-1)!
+    setStartDate(start)
+    setEndDate(end)
+    void loadDashboard({ start, end }, coverage.inventory_as_of)
+  }
+
+  async function submitAnalystQuestion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const question = analystQuestion.trim()
+    if (!question || analystLoading) return
+    setAnalystLoading(true)
+    setAnalystError(null)
+    setAnalystAnswer(null)
+    try {
+      setAnalystAnswer(await askAnalyst(question, credentials))
+    } catch (cause) {
+      setAnalystError(cause instanceof Error ? cause.message : "Commerce Analyst could not answer.")
+    } finally {
+      setAnalystLoading(false)
+    }
+  }
+
+  const selectedRangeLabel = startDate && endDate ? `${shortDate(startDate)} – ${shortDate(endDate)}, ${endDate.slice(0, 4)}` : "Loading date range"
+  const activeOrganization = identity.organizations.find(
+    (organization) => organization.organization_id === identity.organizationId,
+  )
+
+  if (identity.status !== "authenticated") {
+    return (
+      <main className="identity-screen">
+        <section className="identity-card" aria-labelledby="identity-title">
+          <span className="brand-mark identity-brand"><span /></span>
+          <div className="eyebrow">COMMERCE INTELLIGENCE</div>
+          <h1 id="identity-title">
+            {identity.status === "loading" ? "Preparing your workspace" : "Welcome to CommerceOS"}
+          </h1>
+          <p>
+            {identity.status === "loading"
+              ? "Checking your account and organization access."
+              : identity.error ?? "Sign in to open your organization's commerce workspace."}
+          </p>
+          {identity.status === "anonymous" && identity.mode === "oidc" && (
+            <button className="apply-button identity-action" type="button" onClick={() => void identity.signIn()}>
+              Sign in
+            </button>
+          )}
+          {identity.status === "error" && (
+            <div className="identity-actions">
+              <button className="apply-button identity-action" type="button" onClick={() => window.location.reload()}>
+                Try again
+              </button>
+              {identity.mode === "oidc" && identity.accessToken && (
+                <button className="identity-secondary" type="button" onClick={() => void identity.signOut()}>
+                  Sign out
+                </button>
+              )}
+            </div>
+          )}
+          {identity.status === "loading" && <span className="identity-spinner" role="status" />}
+        </section>
+      </main>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="#overview" aria-label="CommerceOS overview">
+          <span className="brand-mark"><span /></span>
+          <span className="brand-name">commerce<span>os</span></span>
+        </a>
+        <div className="workspace-label">WORKSPACE</div>
+        <div className="workspace-card">
+          <span className="workspace-avatar">{activeOrganization?.name.slice(0, 1).toUpperCase() ?? "W"}</span>
+          <span className="workspace-copy">
+            {identity.organizations.length > 1 ? (
+              <select
+                aria-label="Active organization"
+                className="workspace-select"
+                value={identity.organizationId ?? ""}
+                onChange={(event) => identity.selectOrganization(event.target.value)}
+              >
+                {identity.organizations.map((organization) => (
+                  <option key={organization.organization_id} value={organization.organization_id}>
+                    {organization.name}
+                  </option>
+                ))}
+              </select>
+            ) : <strong>{activeOrganization?.name ?? "Workspace"}</strong>}
+            <small>{activeOrganization?.role ?? "Organization"} access</small>
+          </span>
+        </div>
+        <div className="nav-label">ANALYZE</div>
+        <nav className="side-nav" aria-label="Dashboard sections">
+          <a className="nav-item active" href="#overview"><Glyph name="overview" /><span>Overview</span></a>
+          <a className="nav-item" href="#sales"><Glyph name="sales" /><span>Sales</span></a>
+          <a className="nav-item" href="#inventory"><Glyph name="inventory" /><span>Inventory</span></a>
+          <a className="nav-item" href="#assistant"><Glyph name="spark" /><span>Analyst</span></a>
+          {activeOrganization?.role === "owner" && (
+            <a className="nav-item" href="#audits"><Glyph name="spark" /><span>Audits</span></a>
+          )}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="connection-indicator"><span className={error ? "connection-down" : ""} /> {error ? "API unavailable" : report ? "API connected" : loading ? "Connecting…" : "API idle"}</div>
+          <div className="sidebar-footnote">CommerceOS<br />Analytics workspace</div>
+        </div>
+      </aside>
+
+      <main className="main-content" id="overview">
+        <header className="topbar">
+          <div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-divider">/</span><strong>Overview</strong></div>
+          <div className="topbar-right">
+            {identity.organizations.length > 1 && (
+              <label className="mobile-org-switch">
+                <span className="sr-only">Active organization</span>
+                <select
+                  aria-label="Active organization"
+                  value={identity.organizationId ?? ""}
+                  onChange={(event) => identity.selectOrganization(event.target.value)}
+                >
+                  {identity.organizations.map((organization) => (
+                    <option key={organization.organization_id} value={organization.organization_id}>
+                      {organization.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <span className="sample-badge"><span /> Synthetic data</span>
+            <div className="identity-user">
+              <div className="user-avatar">{identity.displayName.slice(0, 1).toUpperCase()}</div>
+              <span>{identity.displayName}</span>
+            </div>
+            {identity.mode === "oidc" && (
+              <button className="signout-button" type="button" onClick={() => void identity.signOut()}>
+                Sign out
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="page-content">
+          <section className="page-heading">
+            <div>
+              <div className="eyebrow">COMMERCE INTELLIGENCE</div>
+              <h1>Commerce overview<span className="heading-period">.</span></h1>
+              <p className="page-subtitle">A clear view of sales performance and inventory health.</p>
+            </div>
+            <div className="period-summary"><span className="period-icon"><Glyph name="sales" /></span><span><small>DATA PERIOD</small><strong>{selectedRangeLabel}</strong></span></div>
+          </section>
+
+          <section className="filter-bar" aria-label="Dashboard filters">
+            <div className="filter-title"><span className="filter-icon"><Glyph name="overview" /></span><span>Reporting period</span></div>
+            <div className="preset-group" role="group" aria-label="Quick date ranges">
+              <button type="button" onClick={() => applyPreset(30)}>30 days</button>
+              <button type="button" onClick={() => applyPreset(90)}>90 days</button>
+              <button type="button" onClick={() => applyPreset("all")}>All data</button>
+            </div>
+            <form className="date-form" onSubmit={applyRange}>
+              <label className="date-input"><span>From</span><input aria-label="Start date" type="date" value={startDate} min={coverage?.sales_start_date ?? undefined} max={endDate || coverage?.sales_end_date || undefined} onChange={(event) => setStartDate(event.target.value)} /></label>
+              <span className="date-arrow">→</span>
+              <label className="date-input"><span>To</span><input aria-label="End date" type="date" value={endDate} min={startDate || coverage?.sales_start_date || undefined} max={coverage?.sales_end_date ?? undefined} onChange={(event) => setEndDate(event.target.value)} /></label>
+              <button className="apply-button" type="submit" disabled={loading || !coverage?.sales_end_date}>Apply</button>
+            </form>
+          </section>
+
+          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.sales_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of) : window.location.reload()}>Retry</button></div>}
+
+          {!loading && !error && coverage && !coverage.sales_end_date && (
+            <div className="empty-banner"><span className="empty-icon"><Glyph name="spark" /></span><div><strong>No sales data yet</strong><p>Run the synthetic seed command to load the local demo dataset.</p></div></div>
+          )}
+
+          <section className="metric-grid" aria-label="Sales and gross profit summary">
+            <article className="metric-card metric-card-primary">
+              <div className="metric-top"><span className="metric-label">Net sales</span><span className="metric-icon purple"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{metric ? currencyValue(metric.net_sales, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">After discounts · completed orders</div>
+              <div className="metric-accent-line" />
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Orders</span><span className="metric-icon blue"><span className="metric-symbol">↗</span></span></div>
+              <div className="metric-value">{metric ? new Intl.NumberFormat("en-IN").format(metric.orders_count) : loading ? "—" : "0"}</div>
+              <div className="metric-caption">Completed in selected period</div>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Units sold</span><span className="metric-icon green"><Glyph name="inventory" /></span></div>
+              <div className="metric-value">{metric ? new Intl.NumberFormat("en-IN").format(metric.units_sold) : loading ? "—" : "0"}</div>
+              <div className="metric-caption">Across all products</div>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Avg. order value</span><span className="metric-icon amber"><Glyph name="spark" /></span></div>
+              <div className="metric-value">{metric ? currencyValue(avgOrderValue, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">Net sales ÷ completed orders</div>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Gross profit</span><span className="metric-icon green"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{profitMetric ? currencyValue(profitMetric.gross_profit, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">
+                {profitMetric?.gross_margin_pct === null
+                  ? "Gross margin unavailable"
+                  : profitMetric
+                    ? `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(Number(profitMetric.gross_margin_pct))}% gross margin · before expenses`
+                    : "After cost of goods sold"}
+              </div>
+            </article>
+          </section>
+
+          <section className="content-grid">
+            <article className="panel sales-panel" id="sales">
+              <div className="panel-heading">
+                <div><div className="panel-title-row"><h2>Sales trend</h2><span className="panel-badge">DAILY</span></div><p>Net sales movement across the selected period.</p></div>
+                {coverage && coverage.currencies.length > 1 ? (
+                  <label className="currency-select"><span>Currency</span><select value={chosenCurrency} onChange={(event) => setCurrency(event.target.value)}>{coverage.currencies.map((item) => <option key={item}>{item}</option>)}</select></label>
+                ) : <span className="currency-pill">{chosenCurrency}</span>}
+              </div>
+              {loading && !report ? <div className="chart-skeleton" aria-label="Loading sales trend"><span /><span /><span /></div> : <SalesChart points={trend} currency={chosenCurrency} />}
+              <div className="chart-legend"><span className="legend-dot" />Net sales <span className="chart-period">{startDate && endDate ? `${shortDate(startDate)} — ${shortDate(endDate)}` : ""}</span></div>
+            </article>
+
+            <article className="panel inventory-summary" id="inventory">
+              <div className="panel-heading">
+                <div><div className="panel-title-row"><h2>Inventory health</h2></div><p>Latest available stock snapshot.</p></div>
+                <span className="inventory-date">{report?.inventory.as_of ? shortDate(report.inventory.as_of) : "—"}</span>
+              </div>
+              <div className="inventory-overview">
+                <div className="inventory-total"><strong>{report ? new Intl.NumberFormat("en-IN").format(inventoryItems.length) : "—"}</strong><span>Products tracked</span></div>
+                <div className="inventory-risk"><span className="risk-number">{report ? lowStockCount : "—"}</span><span className="risk-copy"><strong>Need attention</strong><small>At or below {report?.inventory.low_stock_days ?? 7} days of cover</small></span></div>
+              </div>
+              <div className="inventory-meter" role="img" aria-label={report ? `${inventoryItems.length - lowStockCount} of ${inventoryItems.length} products are not low or out of stock` : "Inventory summary loading"}>
+                <span className="meter-healthy" style={{ width: `${report && inventoryItems.length ? ((inventoryItems.length - lowStockCount) / inventoryItems.length) * 100 : 0}%` }} />
+                <span className="meter-risk" style={{ width: `${report && inventoryItems.length ? (lowStockCount / inventoryItems.length) * 100 : 0}%` }} />
+              </div>
+              <div className="inventory-foot"><span><i className="status-dot healthy-dot" />Healthy</span><strong>{report ? inventoryItems.length - lowStockCount : "—"}</strong><span><i className="status-dot risk-dot" />At risk</span><strong>{report ? lowStockCount : "—"}</strong></div>
+              <a className="text-link" href="#inventory-table">View stock details <Glyph name="arrow" /></a>
+            </article>
+          </section>
+
+          <section className="lower-grid">
+            <article className="panel table-panel">
+              <div className="panel-heading table-heading">
+                <div><div className="panel-title-row"><h2>Top products</h2><span className="panel-badge">BY NET SALES</span></div><p>Best-performing products in this period.</p></div>
+                <span className="table-period">{startDate && endDate ? `${shortDate(startDate)} – ${shortDate(endDate)}` : ""}</span>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>PRODUCT</th><th>UNITS</th><th>ORDERS</th><th className="align-right">NET SALES</th></tr></thead>
+                  <tbody>
+                    {products.map((product, index) => (
+                      <tr key={`${product.currency}-${product.product_id}`}>
+                        <td><div className="product-cell"><span className={`product-rank rank-${index + 1}`}>{String(index + 1).padStart(2, "0")}</span><span className="product-copy"><strong>{product.product_name}</strong><small>{product.sku} · {product.category}</small></span></div></td>
+                        <td>{new Intl.NumberFormat("en-IN").format(product.units_sold)}</td>
+                        <td>{new Intl.NumberFormat("en-IN").format(product.orders_count)}</td>
+                        <td className="align-right sales-cell">{currencyValue(product.net_sales, chosenCurrency)}</td>
+                      </tr>
+                    ))}
+                    {!loading && products.length === 0 && <tr><td colSpan={4} className="table-empty">No product sales for this period.</td></tr>}
+                    {loading && !report && <tr><td colSpan={4} className="table-empty">Loading product performance…</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-footer"><span>Ranked by net sales</span><span>{products.length} products</span></div>
+            </article>
+
+            <article className="panel stock-panel" id="inventory-table">
+              <div className="panel-heading table-heading">
+                <div><div className="panel-title-row"><h2>Stock watch</h2></div><p>Availability and recent demand.</p></div>
+                <span className="stock-watch-count">{report ? `${lowStockCount} flagged` : "—"}</span>
+              </div>
+              <div className="stock-list">
+                {inventoryItems.map((item) => (
+                  <div className="stock-row" key={`${item.store_id}-${item.product_id}`}>
+                    <div className="stock-product"><span className={`stock-status status-${item.status}`} /><span><strong>{item.product_name}</strong><small>{item.sku}</small></span></div>
+                    <div className="stock-quantity"><strong>{new Intl.NumberFormat("en-IN").format(item.available_units)}</strong><small>available</small></div>
+                    <div className="stock-cover"><strong>{item.days_of_cover === null ? "—" : `${item.days_of_cover}d`}</strong><small>{statusLabel(item.status)}</small></div>
+                  </div>
+                ))}
+                {loading && !report && <div className="stock-empty">Loading stock levels…</div>}
+                {!loading && inventoryItems.length === 0 && <div className="stock-empty">No inventory snapshots available.</div>}
+              </div>
+              <div className="stock-note"><span className="note-mark">i</span><span>Cover uses the latest snapshot and 30-day completed sales.</span></div>
+            </article>
+          </section>
+
+          <ProductImportPanel
+            key={`products-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner"}
+            onImportCommitted={refreshAfterImport}
+          />
+          <SalesImportPanel
+            key={`sales-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner"}
+            onImportCommitted={refreshAfterImport}
+          />
+          <InventoryImportPanel
+            key={`inventory-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner"}
+            onImportCommitted={refreshAfterImport}
+          />
+
+          <section className="panel analyst-panel" id="assistant" aria-labelledby="analyst-title">
+            <div className="panel-heading analyst-heading">
+              <div>
+                <div className="panel-title-row"><h2 id="analyst-title">Commerce Analyst</h2><span className="panel-badge">READ ONLY</span></div>
+                <p>Ask a question about your organization's sales and inventory.</p>
+              </div>
+              <span className="analyst-mark"><Glyph name="spark" /></span>
+            </div>
+            <div className="analyst-examples" aria-label="Example questions">
+              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Summarize sales from 2025-03-01 to 2025-03-31")}>March sales summary</button>
+              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Which products drove the most sales from 2025-03-01 to 2025-03-31?")}>Top products in March</button>
+              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Which products need inventory attention?")}>Inventory attention</button>
+            </div>
+            <form className="analyst-form" onSubmit={(event) => void submitAnalystQuestion(event)}>
+              <label htmlFor="analyst-question">Your question</label>
+              <textarea
+                id="analyst-question"
+                disabled={analystLoading}
+                maxLength={2000}
+                onChange={(event) => setAnalystQuestion(event.target.value)}
+                placeholder="For example: What were net sales and order counts in March 2025?"
+                rows={3}
+                value={analystQuestion}
+              />
+              <div className="analyst-form-footer">
+                <span>Questions and selected analytics go to the configured OpenAI model. Avoid sensitive details.</span>
+                <button className="apply-button" type="submit" disabled={analystLoading || !analystQuestion.trim()}>
+                  {analystLoading ? "Analyzing…" : "Ask analyst"}
+                </button>
+              </div>
+            </form>
+            {analystError && <div className="error-banner analyst-error" role="alert">{analystError}</div>}
+            {analystLoading && <div className="analyst-loading" role="status">Checking the relevant analytics…</div>}
+            {analystAnswer && (
+              <div className="analyst-answer" aria-live="polite">
+                <p>{analystAnswer.answer}</p>
+                <div className="analyst-trace">
+                  <span>Run {analystAnswer.agent_run_id.slice(0, 8)}</span>
+                  {analystAnswer.tools_used.map((tool, index) => (
+                    <span key={`${tool.audit_id}-${index}`} title={`Audit ${tool.audit_id}`}>
+                      {tool.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <AnalystAuditPanel
+            key={`audits-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner"}
+            lastRunId={analystAnswer?.agent_run_id ?? null}
+          />
+
+          <footer className="page-footer"><span>Metrics are calculated from the organization's recorded commerce data.</span><span>{report?.summary.definition ?? "Net sales excludes taxes, shipping, refunds, and operating expenses."}</span></footer>
+        </div>
+      </main>
+    </div>
+  )
+}
+
+export default App
