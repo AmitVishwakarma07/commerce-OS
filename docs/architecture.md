@@ -13,6 +13,7 @@ flowchart LR
   Browser[React and TypeScript] -->|same-origin HTTPS/API| Proxy[Nginx]
   Proxy -->|/api routes| API[FastAPI modular monolith]
   API --> Identity[Identity and membership]
+  API --> Team[Workspace membership and invitations]
   API --> Imports[Owner CSV imports]
   API --> Customers[Customer directory and history]
   API --> Stocktakes[Audited stocktakes]
@@ -32,6 +33,7 @@ The API is a modular monolith. FastAPI routes handle HTTP concerns; services own
 | Module | Responsibility |
 | --- | --- |
 | `api/identity.py`, `auth.py` | Resolve organization memberships and roles from authenticated identity plus database membership. |
+| `api/team.py`, `WorkspaceInvitation` | Organization-scoped member/role management and expiring single-use invitations tied to verified native account email. |
 | `api/imports.py`, `services/*_import.py` | Owner/admin CSV preview/commit, strict validation, atomic writes, and tenant-scoped import history. |
 | `api/customers.py`, `services/customers.py` | Owner/admin customer directory, customer CSV upserts, linked order history, and currency-aware historical metrics. |
 | `api/inventory.py`, `services/stocktakes.py` | Owner/admin physical counts, append-only inventory snapshots, and actor/reason audit history. |
@@ -40,7 +42,7 @@ The API is a modular monolith. FastAPI routes handle HTTP concerns; services own
 | `agents/analyst.py`, `agents/provider.py`, `services/analyst_conversations.py` | Bounded analyst orchestration, user-owned conversation storage, and allowlisted read-only follow-ups. |
 | `evaluation/` | Fixed synthetic cases to measure tool selection, arguments, latency, and execution outcome. |
 
-An organization owns memberships, products, customers, and stores. Customers use a tenant-unique external reference from the merchant's source system. Orders can optionally reference one organization customer; older order imports can remain unlinked. Stores own orders and inventory snapshots. Orders own line items; each line preserves unit cost at sale so later catalog edits do not rewrite gross-profit history. Inventory snapshots are append-only and unique per store, product, and observation time. CSV imports retain the source digest and audit metadata, not the uploaded file. A manual stocktake adds a linked audit record with the actor, reason, previous values, and new values; retries with the same request ID and payload return the original record.
+An organization owns memberships, invitations, products, customers, and stores. Invitation rows retain the normalized recipient email, assigned role, inviter, expiry, and acceptance/revocation attribution; only the hash of the single-use token is persisted. Accepting an invitation creates membership only after the signed-in native account's verified email matches the recipient. The owner role is not assignable by invitation, and only the owner can manage administrators. Customers use a tenant-unique external reference from the merchant's source system. Orders can optionally reference one organization customer; older order imports can remain unlinked. Stores own orders and inventory snapshots. Orders own line items; each line preserves unit cost at sale so later catalog edits do not rewrite gross-profit history. Inventory snapshots are append-only and unique per store, product, and observation time. CSV imports retain the source digest and audit metadata, not the uploaded file. A manual stocktake adds a linked audit record with the actor, reason, previous values, and new values; retries with the same request ID and payload return the original record.
 
 ## Deterministic business rules
 

@@ -174,3 +174,5 @@
   .identity-card { padding: 25px 20px; }
   .identity-form-pair { grid-template-columns: 1fr; }
 }
+.invitation-back-link { display: block; margin-top: 18px; color: #6658df; font-size: 11px; font-weight: 650; text-decoration: none; }
+.invitation-back-link:hover { text-decoration: underline; }

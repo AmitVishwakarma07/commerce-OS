@@ -1,5 +1,7 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import {
+  getInvitationTokenFromLocation,
+  getWorkspaceInvitationPreview,
   requestPasswordReset,
   resendVerification,
   resetPassword,
@@ -52,6 +54,9 @@ function slugify(value: string): string {
 export function IdentityScreen() {
   const auth = useCommerceAuth()
   const resetToken = new URLSearchParams(window.location.search).get("token") ?? ""
+  const invitationToken = window.location.pathname === "/accept-invitation"
+    ? getInvitationTokenFromLocation()
+    : ""
   const initialMode: FormMode = window.location.pathname === "/reset-password" ? "reset" : "sign-in"
   const [mode, setMode] = useState<FormMode>(initialMode)
   const [fullName, setFullName] = useState("")
@@ -75,6 +80,22 @@ export function IdentityScreen() {
   const [countryCode, setCountryCode] = useState("")
   const [websiteUrl, setWebsiteUrl] = useState("")
   const [businessSize, setBusinessSize] = useState<NewWorkspace["business_size"]>("small")
+  const [invitationText, setInvitationText] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    if (!invitationToken) return () => { active = false }
+    void getWorkspaceInvitationPreview(invitationToken)
+      .then((preview) => {
+        if (!active) return
+        setEmail((current) => current || preview.email)
+        setInvitationText(`You are invited to ${preview.workspace_name} as a ${preview.role}. Use ${preview.email}, verify that account if needed, then return to this invitation link to accept.`)
+      })
+      .catch((cause: unknown) => {
+        if (active) setInvitationText(cause instanceof Error ? cause.message : "This invitation could not be loaded.")
+      })
+    return () => { active = false }
+  }, [invitationToken])
 
   const error = localError ?? auth.error
 
@@ -254,6 +275,8 @@ export function IdentityScreen() {
           : mode === "forgot" ? "We’ll send reset instructions if an account matches that email."
             : mode === "reset" ? "Use at least 12 characters and include three character types."
               : "Sign in or create an account to manage your commerce workspace."}</p>
+
+        {invitationText && <div className="identity-notice" role="status">{invitationText}</div>}
 
         {auth.notice && <div className="identity-notice" role="status">{auth.notice}</div>}
         {error && <div className="identity-error" role="alert">{error}</div>}

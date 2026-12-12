@@ -19,6 +19,35 @@ export type OrganizationMembership = {
   business_size: string | null
 }
 
+export type WorkspaceMember = {
+  user_subject: string
+  full_name: string | null
+  email: string | null
+  role: "owner" | "admin" | "analyst" | "viewer"
+  is_current: boolean
+}
+
+export type WorkspaceInvitation = {
+  id: string
+  email: string
+  role: "admin" | "analyst" | "viewer"
+  created_by: string
+  created_at: string
+  expires_at: string
+}
+
+export type CreatedWorkspaceInvitation = WorkspaceInvitation & {
+  message: string
+  development_invitation_url: string | null
+}
+
+export type WorkspaceInvitationPreview = {
+  workspace_name: string
+  email: string
+  role: "admin" | "analyst" | "viewer"
+  expires_at: string
+}
+
 export type AccountUser = { id: string; full_name: string; email: string }
 export type AccountSession = { user: AccountUser; expires_at: string }
 export type RegistrationResult = AccountUser & {
@@ -794,4 +823,71 @@ export function getToolExecutionAudits(
   signal?: AbortSignal,
 ): Promise<{ items: ToolExecutionAudit[] }> {
   return getJson("/api/v1/assistant/tool-audits?limit=20", credentials, signal)
+}
+
+export function getWorkspaceMembers(credentials: ApiCredentials): Promise<WorkspaceMember[]> {
+  return getJson("/api/v1/team/members", credentials)
+}
+
+export function getWorkspaceInvitations(credentials: ApiCredentials): Promise<WorkspaceInvitation[]> {
+  return getJson("/api/v1/team/invitations", credentials)
+}
+
+export function createWorkspaceInvitation(
+  email: string,
+  role: WorkspaceInvitation["role"],
+  credentials: ApiCredentials,
+): Promise<CreatedWorkspaceInvitation> {
+  return requestJson("/api/v1/team/invitations", credentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, role }),
+  })
+}
+
+export function updateWorkspaceMemberRole(
+  user_subject: string,
+  role: WorkspaceMember["role"],
+  credentials: ApiCredentials,
+): Promise<WorkspaceMember> {
+  return requestJson("/api/v1/team/members/role", credentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_subject, role }),
+  })
+}
+
+export function removeWorkspaceMember(user_subject: string, credentials: ApiCredentials): Promise<void> {
+  return requestJson("/api/v1/team/members/remove", credentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_subject }),
+  })
+}
+
+export function revokeWorkspaceInvitation(id: string, credentials: ApiCredentials): Promise<void> {
+  return requestJson(`/api/v1/team/invitations/${encodeURIComponent(id)}/revoke`, credentials, {
+    method: "POST",
+  })
+}
+
+export function getWorkspaceInvitationPreview(token: string): Promise<WorkspaceInvitationPreview> {
+  return requestJson("/api/v1/team/invitations/preview", anonymousCredentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
+}
+
+export function getInvitationTokenFromLocation(): string {
+  const fragmentToken = new URLSearchParams(window.location.hash.slice(1)).get("token")
+  return fragmentToken ?? new URLSearchParams(window.location.search).get("token") ?? ""
+}
+
+export function acceptWorkspaceInvitation(token: string): Promise<{ message: string }> {
+  return requestJson("/api/v1/team/invitations/accept", anonymousCredentials, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
 }

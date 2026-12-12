@@ -20,6 +20,8 @@ import { InventoryStocktakePanel } from "./InventoryStocktakePanel"
 import { CustomerPanel } from "./CustomerPanel"
 import { AnalystAuditPanel } from "./AnalystAuditPanel"
 import { IdentityScreen } from "./IdentityScreen"
+import { TeamPanel } from "./TeamPanel"
+import { InvitationAcceptance } from "./InvitationAcceptance"
 import "./App.css"
 
 type DateRange = { start: string; end: string }
@@ -390,6 +392,10 @@ function App() {
       : currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC"))
     : undefined
 
+  const acceptingInvitation = window.location.pathname === "/accept-invitation"
+    && (identity.status === "authenticated" || identity.status === "onboarding")
+  if (acceptingInvitation) return <InvitationAcceptance />
+
   if (identity.status !== "authenticated") {
     return <IdentityScreen />
   }
@@ -427,14 +433,20 @@ function App() {
           <a className="nav-item active" href="#overview"><Glyph name="overview" /><span>Overview</span></a>
           <a className="nav-item" href="#sales"><Glyph name="sales" /><span>Sales</span></a>
           <a className="nav-item" href="#inventory"><Glyph name="inventory" /><span>Inventory</span></a>
-          {(activeOrganization?.role === "owner" || activeOrganization?.role === "admin") && (
-            <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
-          )}
           <a className="nav-item" href="#assistant"><Glyph name="spark" /><span>Analyst</span></a>
-          {activeOrganization?.role === "owner" && (
-            <a className="nav-item" href="#audits"><Glyph name="spark" /><span>Audits</span></a>
-          )}
         </nav>
+        {(activeOrganization?.role === "owner" || activeOrganization?.role === "admin") && (
+          <>
+            <div className="nav-label">MANAGE</div>
+            <nav className="side-nav" aria-label="Workspace management">
+              <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
+            <a className="nav-item" href="#team"><Glyph name="customers" /><span>Team</span></a>
+              {activeOrganization?.role === "owner" && (
+                <a className="nav-item" href="#audits"><Glyph name="spark" /><span>Audits</span></a>
+              )}
+            </nav>
+          </>
+        )}
         <div className="sidebar-bottom">
           <div className="connection-indicator"><span className={error ? "connection-down" : ""} /> {error ? "API unavailable" : report ? "API connected" : loading ? "Connecting…" : "API idle"}</div>
           <div className="sidebar-footnote">CommerceOS<br />Analytics workspace</div>
@@ -655,6 +667,13 @@ function App() {
             refreshKey={dataRefreshKey}
             onImportCommitted={refreshAfterImport}
           />
+          {(activeOrganization?.role === "owner" || activeOrganization?.role === "admin") && (
+            <TeamPanel
+              key={`team-${identity.organizationId ?? "none"}`}
+              credentials={credentials}
+              currentRole={activeOrganization.role}
+            />
+          )}
           <ProductImportPanel
             key={`products-${identity.organizationId ?? "none"}`}
             credentials={credentials}

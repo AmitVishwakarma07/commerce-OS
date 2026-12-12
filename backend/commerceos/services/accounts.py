@@ -474,6 +474,30 @@ def _send_password_reset_email(settings: Settings, email: str, reset_url: str) -
         client.send_message(message)
 
 
+def send_workspace_invitation_email(
+    settings: Settings, email: str, workspace_name: str, role: str, invitation_url: str
+) -> None:
+    message = EmailMessage()
+    message["Subject"] = f"Invitation to join {workspace_name} on CommerceOS"
+    message["From"] = settings.smtp_from_email
+    message["To"] = email
+    message.set_content(
+        f"You have been invited to join {workspace_name} as a {role}. "
+        "Create or sign in to a CommerceOS account with this email address, then accept the invitation. "
+        "The invitation expires in 7 days.\n\n"
+        f"{invitation_url}\n\n"
+        "If you were not expecting this invitation, you can ignore this email."
+    )
+    context = ssl.create_default_context()
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as client:
+        if settings.smtp_starttls:
+            client.starttls(context=context)
+        if settings.smtp_username:
+            password = settings.smtp_password.get_secret_value() if settings.smtp_password else ""
+            client.login(settings.smtp_username, password)
+        client.send_message(message)
+
+
 def complete_password_reset(session: Session, raw_token: str, new_password: str) -> None:
     now = datetime.now(UTC)
     consumed = session.execute(

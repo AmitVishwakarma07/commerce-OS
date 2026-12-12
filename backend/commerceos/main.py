@@ -8,6 +8,7 @@ from commerceos.api.customers import router as customers_router
 from commerceos.api.identity import router as identity_router
 from commerceos.api.imports import router as imports_router
 from commerceos.api.inventory import router as inventory_router
+from commerceos.api.team import router as team_router
 from commerceos.api.tools import router as tools_router
 from commerceos.db import get_session
 
@@ -23,6 +24,7 @@ app.include_router(identity_router)
 app.include_router(inventory_router)
 app.include_router(imports_router)
 app.include_router(tools_router)
+app.include_router(team_router)
 
 
 @app.get("/healthz/live", tags=["health"])
