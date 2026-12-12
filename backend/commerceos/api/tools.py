@@ -8,7 +8,18 @@ from commerceos.agents.analyst import (
 )
 from commerceos.auth import Principal, require_analyst, require_owner
 from commerceos.db import get_session
+from commerceos.services.analyst_conversations import (
+    append_exchange,
+    conversation_detail,
+    create_conversation,
+    delete_conversation,
+    list_conversations,
+    model_context,
+    owned_conversation,
+)
 from commerceos.tools.contracts import (
+    AgentConversationDetail,
+    AgentConversationList,
     AgentRunAuditList,
     AnalystAnswer,
     AnalystQuestion,
@@ -72,24 +83,76 @@ def ask_analyst(
     principal: Principal = Depends(require_analyst),
     analyst: CommerceAnalyst = Depends(get_commerce_analyst),
 ) -> AnalystAnswer:
+    created_new_conversation = request.conversation_id is None
+    if created_new_conversation:
+        conversation = create_conversation(session, principal, request.question)
+    else:
+        conversation = owned_conversation(session, principal, request.conversation_id or "")
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+    history = model_context(session, conversation.id)
     try:
-        result = analyst.ask(session, principal, request.question)
+        result = analyst.ask(session, principal, request.question, history)
     except AgentNotConfiguredError as error:
+        if created_new_conversation:
+            delete_conversation(session, conversation)
         raise HTTPException(
             status_code=503,
             detail="Commerce Analyst is not configured. Set the optional AI dependency and API key.",
         ) from error
     except AgentExecutionError as error:
+        if created_new_conversation:
+            delete_conversation(session, conversation)
         raise HTTPException(
             status_code=502,
             detail="Commerce Analyst could not complete the request.",
         ) from error
 
+    append_exchange(
+        session,
+        conversation,
+        request.question,
+        result.answer,
+        result.agent_run_id,
+    )
     return AnalystAnswer(
         answer=result.answer,
         agent_run_id=result.agent_run_id,
+        conversation_id=conversation.id,
         tools_used=result.tools_used,
     )
+
+
+@router.get("/conversations", response_model=AgentConversationList)
+def get_analyst_conversations(
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_analyst),
+) -> AgentConversationList:
+    return AgentConversationList(items=list_conversations(session, principal))
+
+
+@router.get("/conversations/{conversation_id}", response_model=AgentConversationDetail)
+def get_analyst_conversation(
+    conversation_id: str,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_analyst),
+) -> AgentConversationDetail:
+    conversation = owned_conversation(session, principal, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return conversation_detail(session, conversation)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def remove_analyst_conversation(
+    conversation_id: str,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_analyst),
+) -> None:
+    conversation = owned_conversation(session, principal, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    delete_conversation(session, conversation)
 
 
 @router.get("/tool-audits", response_model=ToolAuditList)

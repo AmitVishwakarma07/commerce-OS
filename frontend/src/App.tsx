@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
-  askAnalyst,
   exportSalesCsv,
   getCoverage,
   getDashboardData,
@@ -12,11 +11,13 @@ import {
   type SalesTrendPoint,
   type SalesSummary,
 } from "./api"
+import { AnalystChatPanel } from "./AnalystChatPanel"
 import { useCommerceAuth } from "./useCommerceAuth"
 import { ProductImportPanel } from "./ProductImportPanel"
 import { SalesImportPanel } from "./SalesImportPanel"
 import { InventoryImportPanel } from "./InventoryImportPanel"
 import { InventoryStocktakePanel } from "./InventoryStocktakePanel"
+import { CustomerPanel } from "./CustomerPanel"
 import { AnalystAuditPanel } from "./AnalystAuditPanel"
 import { IdentityScreen } from "./IdentityScreen"
 import "./App.css"
@@ -87,11 +88,12 @@ function fullDate(value: string): string {
   }).format(new Date(`${value}T00:00:00Z`))
 }
 
-function Glyph({ name }: { name: "overview" | "sales" | "inventory" | "spark" | "arrow" }) {
+function Glyph({ name }: { name: "overview" | "sales" | "inventory" | "customers" | "spark" | "arrow" }) {
   const paths = {
     overview: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
     sales: <><path d="M4 19V5" /><path d="M4 19h17" /><path d="m7 15 4-4 3 2 6-7" /><path d="M16 6h4v4" /></>,
     inventory: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5" /><path d="m3 16 9 5 9-5" /></>,
+    customers: <><circle cx="9" cy="8" r="3.5" /><path d="M3 20c.5-3.2 2.5-5 6-5s5.5 1.8 6 5" /><path d="M16 5.5a3.5 3.5 0 0 1 0 6.8M17 15c2.3.6 3.6 2.2 4 5" /></>,
     spark: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" /></>,
     arrow: <><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></>,
   }
@@ -183,10 +185,7 @@ function App() {
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [analystQuestion, setAnalystQuestion] = useState("")
   const [analystAnswer, setAnalystAnswer] = useState<AnalystAnswer | null>(null)
-  const [analystLoading, setAnalystLoading] = useState(false)
-  const [analystError, setAnalystError] = useState<string | null>(null)
   const [dataRefreshKey, setDataRefreshKey] = useState(0)
   const requestController = useRef<AbortController | null>(null)
 
@@ -381,22 +380,6 @@ function App() {
     void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.sales_start_date))
   }
 
-  async function submitAnalystQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const question = analystQuestion.trim()
-    if (!question || analystLoading) return
-    setAnalystLoading(true)
-    setAnalystError(null)
-    setAnalystAnswer(null)
-    try {
-      setAnalystAnswer(await askAnalyst(question, credentials))
-    } catch (cause) {
-      setAnalystError(cause instanceof Error ? cause.message : "Commerce Analyst could not answer.")
-    } finally {
-      setAnalystLoading(false)
-    }
-  }
-
   const selectedRangeLabel = startDate && endDate ? `${shortDate(startDate)} – ${shortDate(endDate)}, ${endDate.slice(0, 4)}` : "Loading date range"
   const activeOrganization = identity.organizations.find(
     (organization) => organization.organization_id === identity.organizationId,
@@ -444,6 +427,9 @@ function App() {
           <a className="nav-item active" href="#overview"><Glyph name="overview" /><span>Overview</span></a>
           <a className="nav-item" href="#sales"><Glyph name="sales" /><span>Sales</span></a>
           <a className="nav-item" href="#inventory"><Glyph name="inventory" /><span>Inventory</span></a>
+          {(activeOrganization?.role === "owner" || activeOrganization?.role === "admin") && (
+            <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
+          )}
           <a className="nav-item" href="#assistant"><Glyph name="spark" /><span>Analyst</span></a>
           {activeOrganization?.role === "owner" && (
             <a className="nav-item" href="#audits"><Glyph name="spark" /><span>Audits</span></a>
@@ -662,6 +648,13 @@ function App() {
             </article>
           </section>
 
+          <CustomerPanel
+            key={`customers-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+            refreshKey={dataRefreshKey}
+            onImportCommitted={refreshAfterImport}
+          />
           <ProductImportPanel
             key={`products-${identity.organizationId ?? "none"}`}
             credentials={credentials}
@@ -687,53 +680,13 @@ function App() {
             onStocktakeCommitted={refreshAfterImport}
           />
 
-          <section className="panel analyst-panel" id="assistant" aria-labelledby="analyst-title">
-            <div className="panel-heading analyst-heading">
-              <div>
-                <div className="panel-title-row"><h2 id="analyst-title">Commerce Analyst</h2><span className="panel-badge">READ ONLY</span></div>
-                <p>Ask a question about your organization's sales and inventory.</p>
-              </div>
-              <span className="analyst-mark"><Glyph name="spark" /></span>
-            </div>
-            <div className="analyst-examples" aria-label="Example questions">
-              <button type="button" disabled={analystLoading || !startDate || !endDate} onClick={() => setAnalystQuestion(`Summarize sales from ${startDate} to ${endDate}`)}>Selected period summary</button>
-              <button type="button" disabled={analystLoading || !startDate || !endDate} onClick={() => setAnalystQuestion(`Which products drove the most sales from ${startDate} to ${endDate}?`)}>Top products in this period</button>
-              <button type="button" disabled={analystLoading} onClick={() => setAnalystQuestion("Which products need inventory attention?")}>Inventory attention</button>
-            </div>
-            <form className="analyst-form" onSubmit={(event) => void submitAnalystQuestion(event)}>
-              <label htmlFor="analyst-question">Your question</label>
-              <textarea
-                id="analyst-question"
-                disabled={analystLoading}
-                maxLength={2000}
-                onChange={(event) => setAnalystQuestion(event.target.value)}
-                placeholder={startDate && endDate ? `Ask about sales from ${startDate} to ${endDate}, products, or inventory health.` : "Ask about sales, products, or inventory health."}
-                rows={3}
-                value={analystQuestion}
-              />
-              <div className="analyst-form-footer">
-                <span>Questions and selected analytics go to the configured OpenAI model. Avoid sensitive details.</span>
-                <button className="apply-button" type="submit" disabled={analystLoading || !analystQuestion.trim()}>
-                  {analystLoading ? "Analyzing…" : "Ask analyst"}
-                </button>
-              </div>
-            </form>
-            {analystError && <div className="error-banner analyst-error" role="alert">{analystError}</div>}
-            {analystLoading && <div className="analyst-loading" role="status">Checking the relevant analytics…</div>}
-            {analystAnswer && (
-              <div className="analyst-answer" aria-live="polite">
-                <p>{analystAnswer.answer}</p>
-                <div className="analyst-trace">
-                  <span>Run {analystAnswer.agent_run_id.slice(0, 8)}</span>
-                  {analystAnswer.tools_used.map((tool, index) => (
-                    <span key={`${tool.audit_id}-${index}`} title={`Audit ${tool.audit_id}`}>
-                      {tool.name}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
+          <AnalystChatPanel
+            key={`analyst-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            startDate={startDate}
+            endDate={endDate}
+            onAnswer={setAnalystAnswer}
+          />
 
           <AnalystAuditPanel
             key={`audits-${identity.organizationId ?? "none"}`}

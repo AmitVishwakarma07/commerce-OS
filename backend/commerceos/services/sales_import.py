@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from commerceos.models import (
+    Customer,
     Order,
     OrderLine,
     Product,
@@ -30,6 +31,7 @@ EXPECTED_COLUMNS = (
     "discount",
     "unit_cost_at_sale",
 )
+OPTIONAL_COLUMNS = ("customer_ref",)
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
 MAX_IMPORT_ROWS = 20_000
 MAX_REPORTED_ERRORS = 100
@@ -71,11 +73,13 @@ class SalesImportResult(BaseModel):
 class ParsedSalesLine:
     row: int
     order_ref: str
+    customer_ref: str | None
     placed_at: datetime
     status: str
     currency: str
     sku: str
     product_id: str
+    customer_id: str | None
     quantity: int
     unit_price: Decimal
     discount: Decimal
@@ -200,9 +204,11 @@ def preview_sales_csv(
         add_error(None, "missing_header", "CSV must contain the required header row.")
     elif len(reader.fieldnames) != len(set(reader.fieldnames)):
         add_error(None, "duplicate_header", "CSV headers must be unique.")
-    elif set(reader.fieldnames) != set(EXPECTED_COLUMNS):
+    elif not set(EXPECTED_COLUMNS).issubset(reader.fieldnames) or set(reader.fieldnames) - set(
+        EXPECTED_COLUMNS
+    ) - set(OPTIONAL_COLUMNS):
         missing = sorted(set(EXPECTED_COLUMNS) - set(reader.fieldnames))
-        extra = sorted(set(reader.fieldnames) - set(EXPECTED_COLUMNS))
+        extra = sorted(set(reader.fieldnames) - set(EXPECTED_COLUMNS) - set(OPTIONAL_COLUMNS))
         parts = []
         if missing:
             parts.append(f"missing columns: {', '.join(missing)}")
@@ -251,6 +257,10 @@ def preview_sales_csv(
             order_ref = (row["order_ref"] or "").strip()
             if not order_ref or len(order_ref) > 100:
                 raise CsvRowError("invalid_order_ref", "order_ref must be 1 to 100 characters.")
+
+            customer_ref = (row.get("customer_ref") or "").strip() or None
+            if customer_ref is not None and len(customer_ref) > 100:
+                raise CsvRowError("invalid_customer_ref", "customer_ref must be at most 100 characters.")
 
             raw_date = (row["placed_at"] or "").strip()
             try:
@@ -302,11 +312,13 @@ def preview_sales_csv(
                 ParsedSalesLine(
                     row=row_number,
                     order_ref=order_ref,
+                    customer_ref=customer_ref,
                     placed_at=placed_at,
                     status=order_status,
                     currency=currency,
                     sku=sku,
                     product_id="",
+                    customer_id=None,
                     quantity=quantity,
                     unit_price=unit_price,
                     discount=discount,
@@ -320,15 +332,16 @@ def preview_sales_csv(
     seen_skus: set[tuple[str, str]] = set()
     for line in parsed_lines:
         first = refs.setdefault(line.order_ref, line)
-        if (first.placed_at, first.status, first.currency) != (
+        if (first.placed_at, first.status, first.currency, first.customer_ref) != (
             line.placed_at,
             line.status,
             line.currency,
+            line.customer_ref,
         ):
             add_error(
                 line.row,
                 "inconsistent_order",
-                "Rows for the same order_ref must share placed_at, status, and currency.",
+                "Rows for the same order_ref must share placed_at, status, currency, and customer_ref.",
             )
         sku_key = (line.order_ref, line.sku)
         if sku_key in seen_skus:
@@ -355,14 +368,35 @@ def preview_sales_csv(
             )
         ).all()
         products_by_sku = {product.sku: product for product in products}
+        customer_refs = {line.customer_ref for line in parsed_lines if line.customer_ref}
+        customers = session.scalars(
+            select(Customer).where(
+                Customer.organization_id == organization_id,
+                Customer.external_ref.in_(customer_refs),
+            )
+        ).all() if customer_refs else []
+        customers_by_ref = {customer.external_ref: customer for customer in customers}
         resolved_lines = []
         for line in parsed_lines:
             product = products_by_sku.get(line.sku)
             if product is None:
                 add_error(line.row, "unknown_sku", "sku does not belong to this organization.")
             else:
+                customer_id = None
+                if line.customer_ref:
+                    customer = customers_by_ref.get(line.customer_ref)
+                    if customer is None:
+                        add_error(
+                            line.row,
+                            "unknown_customer_ref",
+                            "customer_ref does not belong to this organization; import customers first.",
+                        )
+                        continue
+                    customer_id = customer.id
                 resolved_lines.append(
-                    ParsedSalesLine(**{**line.__dict__, "product_id": product.id})
+                    ParsedSalesLine(
+                        **{**line.__dict__, "product_id": product.id, "customer_id": customer_id}
+                    )
                 )
         parsed_lines = resolved_lines
 
@@ -421,6 +455,7 @@ def commit_sales_import(
             placed_at=lines[0].placed_at,
             status=lines[0].status,
             currency=lines[0].currency,
+            customer_id=lines[0].customer_id,
         )
         for order_ref, lines in order_groups.items()
     ]

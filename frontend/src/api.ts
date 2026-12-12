@@ -151,6 +151,62 @@ export type InventoryImportHistoryItem = Omit<InventoryImportResult, "already_im
   user_subject: string
 }
 
+export type CustomerImportIssue = SalesImportIssue
+export type CustomerImportPreview = {
+  source_sha256: string
+  valid: boolean
+  input_rows: number
+  customers_created: number
+  customers_updated: number
+  error_count: number
+  errors: CustomerImportIssue[]
+  already_imported: boolean
+  import_batch_id: string | null
+}
+export type CustomerImportResult = {
+  import_batch_id: string
+  source_sha256: string
+  input_rows: number
+  customers_created: number
+  customers_updated: number
+  created_at: string
+  already_imported: boolean
+}
+export type CustomerImportHistoryItem = Omit<CustomerImportResult, "already_imported">
+export type CustomerCurrencyValue = {
+  currency: string
+  orders_count: number
+  net_sales: string
+  average_order_value: string
+}
+export type CustomerDirectoryItem = {
+  id: string
+  customer_ref: string
+  name: string
+  email: string | null
+  completed_orders: number
+  last_order_at: string | null
+  recency: "recent" | "cooling" | "dormant" | "no_orders"
+  repeat_customer: boolean
+  spend_by_currency: CustomerCurrencyValue[]
+}
+export type CustomerDirectoryResponse = {
+  items: CustomerDirectoryItem[]
+  total_count: number
+  limit: number
+  offset: number
+}
+export type CustomerProfile = CustomerDirectoryItem & {
+  recent_orders: Array<{
+    order_ref: string
+    placed_at: string
+    status: "completed" | "cancelled"
+    currency: string
+    net_sales: string
+    store_name: string
+  }>
+}
+
 export type CurrencyMetric = {
   currency: string
   gross_sales: string
@@ -277,7 +333,28 @@ export type AnalystToolUse = {
 export type AnalystAnswer = {
   answer: string
   agent_run_id: string
+  conversation_id: string
   tools_used: AnalystToolUse[]
+}
+
+export type AgentConversationSummary = {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export type AgentConversationMessage = {
+  id: string
+  position: number
+  role: "user" | "assistant"
+  content: string
+  agent_run_id: string | null
+  created_at: string
+}
+
+export type AgentConversationDetail = AgentConversationSummary & {
+  messages: AgentConversationMessage[]
 }
 
 export type AgentRunAudit = {
@@ -476,6 +553,46 @@ export function getInventoryImportHistory(
   return getJson("/api/v1/imports/inventory/history", credentials, signal)
 }
 
+export function getCustomerImportHistory(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<CustomerImportHistoryItem[]> {
+  return getJson("/api/v1/imports/customers/history", credentials, signal)
+}
+
+export function previewCustomerImport(
+  file: File,
+  credentials: ApiCredentials,
+): Promise<CustomerImportPreview> {
+  return postCsv("/api/v1/imports/customers/preview", file, credentials)
+}
+
+export function commitCustomerImport(
+  file: File,
+  credentials: ApiCredentials,
+): Promise<CustomerImportResult> {
+  return postCsv("/api/v1/imports/customers/commit", file, credentials)
+}
+
+export function getCustomers(
+  credentials: ApiCredentials,
+  search = "",
+  limit = 50,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<CustomerDirectoryResponse> {
+  const params = query({ search: search || null, limit, offset })
+  return getJson(`/api/v1/customers?${params}`, credentials, signal)
+}
+
+export function getCustomerProfile(
+  customerId: string,
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<CustomerProfile> {
+  return getJson(`/api/v1/customers/${encodeURIComponent(customerId)}`, credentials, signal)
+}
+
 export function getStocktakeCatalog(
   storeId: string,
   credentials: ApiCredentials,
@@ -621,14 +738,48 @@ export function getDashboardData(
   }))
 }
 
-export function askAnalyst(question: string, credentials: ApiCredentials): Promise<AnalystAnswer> {
+export function askAnalyst(
+  question: string,
+  credentials: ApiCredentials,
+  conversationId: string | null,
+): Promise<AnalystAnswer> {
   return requestJson<AnalystAnswer>("/api/v1/assistant/ask", credentials, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, conversation_id: conversationId }),
   })
+}
+
+export function getAgentConversations(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<{ items: AgentConversationSummary[] }> {
+  return getJson("/api/v1/assistant/conversations", credentials, signal)
+}
+
+export function getAgentConversation(
+  conversationId: string,
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<AgentConversationDetail> {
+  return getJson(
+    `/api/v1/assistant/conversations/${encodeURIComponent(conversationId)}`,
+    credentials,
+    signal,
+  )
+}
+
+export function deleteAgentConversation(
+  conversationId: string,
+  credentials: ApiCredentials,
+): Promise<void> {
+  return requestJson(
+    `/api/v1/assistant/conversations/${encodeURIComponent(conversationId)}`,
+    credentials,
+    { method: "DELETE" },
+  )
 }
 
 export function getAgentRunAudits(

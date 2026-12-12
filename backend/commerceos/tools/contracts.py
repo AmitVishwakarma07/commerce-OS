@@ -77,6 +77,7 @@ class AnalystQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=2000)
+    conversation_id: str | None = Field(default=None, min_length=36, max_length=36)
 
     @model_validator(mode="after")
     def validate_question(self) -> "AnalystQuestion":
@@ -93,7 +94,32 @@ class AnalystToolUse(BaseModel):
 class AnalystAnswer(BaseModel):
     answer: str
     agent_run_id: str
+    conversation_id: str
     tools_used: list[AnalystToolUse]
+
+
+class AgentConversationSummary(BaseModel):
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentConversationMessageRecord(BaseModel):
+    id: str
+    position: int
+    role: Literal["user", "assistant"]
+    content: str
+    agent_run_id: str | None
+    created_at: datetime
+
+
+class AgentConversationDetail(AgentConversationSummary):
+    messages: list[AgentConversationMessageRecord]
+
+
+class AgentConversationList(BaseModel):
+    items: list[AgentConversationSummary]
 
 
 class AgentRunAuditRecord(BaseModel):

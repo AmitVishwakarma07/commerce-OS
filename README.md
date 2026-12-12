@@ -1,6 +1,6 @@
 # CommerceOS
 
-CommerceOS is a portfolio project for commerce operations and intelligence. It is a modular monolith with a FastAPI backend, SQLAlchemy/PostgreSQL persistence, and a React/TypeScript frontend. It supports native email/password accounts, OIDC sign-in, isolated workspaces, product/sales/inventory CSV imports, and a bounded Commerce Analyst that can optionally explain results from read-only analytics tools. It does not yet connect to external commerce platforms.
+CommerceOS is a portfolio project for commerce operations and intelligence. It is a modular monolith with a FastAPI backend, SQLAlchemy/PostgreSQL persistence, and a React/TypeScript frontend. It supports native email/password accounts, OIDC sign-in, isolated workspaces, catalog/customer/sales/inventory CSV imports, customer purchase history, and a bounded Commerce Analyst that can optionally explain results from read-only analytics tools. It does not yet connect to external commerce platforms.
 
 See [the architecture guide](docs/architecture.md) for the current MVP boundaries, module responsibilities, data rules, AI safety limits, and deferred roadmap.
 
@@ -44,7 +44,7 @@ The container excludes the optional OpenAI SDK by default. To use the analyst wi
 
 `docker compose down` stops the stack and keeps the database volume. `docker compose down --volumes` also deletes the local PostgreSQL data. The sample database password and development identity are for local use; configure real credentials and production OIDC before deploying outside localhost.
 
-The synthetic seed is deterministic and insert-once. It creates 90 days ending today by default; the dashboard reads available date coverage and selects the latest 30 days. Repeat seed runs detect the existing demo organization and do not duplicate or overwrite its data. Use `--end-date YYYY-MM-DD` and `--days N` against a fresh database to choose another period. Seed data belongs to the `demo` workspace, which is labeled separately from user-created live workspaces.
+The synthetic seed is deterministic. It creates 90 days ending today by default; the dashboard reads available date coverage and selects the latest 30 days. Re-running it does not duplicate sales or inventory, and it backfills eight synthetic demo customers and links only seed-owned orders. After upgrading an existing database, run `python -m commerceos.seed` once to add these customer examples. Use `--end-date YYYY-MM-DD` and `--days N` against a fresh database to choose another period. Seed data belongs to the `demo` workspace, which is labeled separately from user-created live workspaces.
 
 ## Phase 3: safe analytics tools
 
@@ -62,17 +62,18 @@ This milestone does not connect an LLM or external provider. An orchestration la
 
 ## Phase 4: bounded Commerce Analyst
 
-The dashboard includes a single-turn Commerce Analyst backed by the OpenAI Responses API. Before asking the model, the backend records and supplies the organization's available sales dates, inventory date, and currencies. The model can call only the registered read-only analytics functions; application code validates and executes every call, enforces a four-call total budget including the coverage preflight, and keeps all business calculations deterministic. There is no multi-agent framework, persistent chat history, RAG, or write action.
+The dashboard includes the Commerce Analyst backed by the OpenAI Responses API. Before asking the model, the backend records and supplies the organization's available sales dates, inventory date, and currencies. The model can call only the registered read-only analytics functions; application code validates and executes every call, enforces a four-call total budget including the coverage preflight, and keeps all business calculations deterministic. Saved conversations support follow-ups; there is no multi-agent framework, RAG, or write action.
 
 To enable it, run `pip install -e ".[dev,ai]"` from the repository root, then put an API key in `.env` as `COMMERCEOS_OPENAI_API_KEY` and restart the backend. `COMMERCEOS_OPENAI_MODEL` selects the model (default `gpt-5.5`). Without the SDK and key, the dashboard and analytics API still run, and an analyst request returns a clear not-configured response.
 
-Prompts and the analytics results needed for an answer are sent to the configured provider. CommerceOS disables provider-side response storage and does not persist the question or answer. It stores run metadata and each tool's validated arguments, compact result summary, outcome, and audit ID. Use synthetic data unless you have reviewed your provider's data handling for the information you plan to send.
+Prompts, selected recent conversation messages, and the analytics results needed for an answer are sent to the configured provider. Provider-side response storage is disabled. Successful questions and answers are saved in the CommerceOS database in a conversation private to the creating user and active organization. Each conversation retains up to 100 messages; a follow-up sends at most the most recent 12 messages and 12,000 characters. Users can delete their own conversations. Deletion removes saved message text but leaves run and tool audit metadata for owner review. Use synthetic data unless you have reviewed both your provider's data handling and your own database retention for the information you plan to send.
 
-- `POST /api/v1/assistant/ask` accepts `{"question":"Summarize sales from 2025-03-01 to 2025-03-31"}`.
+- `POST /api/v1/assistant/ask` accepts `{"question":"Summarize sales from 2025-03-01 to 2025-03-31","conversation_id":null}`. Omit or null the ID to start a conversation; include the returned `conversation_id` for a follow-up.
+- `GET /api/v1/assistant/conversations` lists the caller's saved conversations; `GET /api/v1/assistant/conversations/{id}` reads one thread; `DELETE /api/v1/assistant/conversations/{id}` deletes that user's thread and saved messages.
 - `GET /api/v1/assistant/agent-runs?limit=50` lists tenant-scoped run metadata for owners.
 - `GET /api/v1/assistant/tool-audits?limit=50` lists tenant-scoped tool invocation records for owners.
 
-Owners can inspect recent analyst runs and tool calls in the dashboard's Analyst audit trail. It shows run outcomes, model and timing metadata, validated tool inputs, compact result summaries, and links between run and tool audit IDs. It does not retain or display the question or answer text.
+Owners can inspect recent analyst runs and tool calls in the dashboard's Analyst audit trail. It shows run outcomes, model and timing metadata, validated tool inputs, compact result summaries, and links between run and tool audit IDs. The audit trail does not duplicate or expose conversation text.
 
 ## Phase 5: gross profitability
 
@@ -118,6 +119,20 @@ SKU-TEE-001,Everyday Tee,Apparel,350.00
 The preview shows new SKUs and existing SKUs that will be updated. Each SKU may appear once per file; name, category, and unit cost must be valid, and unit cost must be nonnegative with at most two decimal places. Files are limited to 10 MiB and 20,000 rows. Commit creates or updates all rows atomically, with a tenant-scoped audit record and exact-file idempotence. Updating a product changes its current catalog name, category, and unit cost; historical order-line cost snapshots stay as imported.
 
 The product import API exposes `GET /api/v1/imports/products/history`, `POST /api/v1/imports/products/preview`, and `POST /api/v1/imports/products/commit`. The POST body is raw CSV with `Content-Type: text/csv`. Run `alembic upgrade head` to create the import audit tables before using these imports.
+
+Owners and admins can import tenant-scoped customer records and review their linked purchase history. The CSV header is:
+
+```csv
+customer_ref,name,email
+CRM-1001,Ada Customer,ada@example.com
+CRM-1002,Grace Shopper,
+```
+
+`customer_ref` must be stable and unique within the source file; email can be blank. Import preview validates the full file. Commit creates or updates customers by that reference, records the actor and source digest, and is atomic and idempotent for an exact file. The uploaded file is not retained. Customer names and email addresses are personal data, so customer directory, profiles, and import history require an owner or admin role.
+
+The customer import API exposes `GET /api/v1/imports/customers/history`, `POST /api/v1/imports/customers/preview`, and `POST /api/v1/imports/customers/commit`; bodies are raw CSV with `Content-Type: text/csv`. `GET /api/v1/customers?search=...&limit=50&offset=0` returns a tenant-scoped directory; `GET /api/v1/customers/{customer_id}` returns one profile with recent linked orders. Apply migration `0012_customer_intelligence` before using these endpoints.
+
+Customer metrics use only completed orders whose sales CSV rows include a known `customer_ref`. Spend is actual net sales, grouped by currency without conversion. Average order value is computed per currency. Recency uses workspace-local dates: recent through 30 days, cooling 31–90 days, and dormant after 90 days. These are descriptive rules, not predicted customer value. Existing sales CSV headers remain valid; add an optional final `customer_ref` column to link order lines, and keep it consistent across every row of one order. Import customers before linked sales.
 
 Owners and admins can import sales for a store in their organization from the dashboard. The import preview validates the complete file without writing orders. Commit revalidates the file, then creates all orders, lines, and an import audit record in one transaction. A failed validation or database conflict writes no sales rows. Recommitting the exact same file for the same store returns the prior result; it does not duplicate orders.
 

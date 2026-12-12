@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from commerceos.db import SessionLocal
 from commerceos.models import (
+    Customer,
     InventorySnapshot,
     Membership,
     Order,
@@ -24,6 +25,16 @@ PRODUCTS = (
     ("SKU-TOTE-001", "Canvas Tote", "Accessories", Decimal("549.00"), Decimal("220.00")),
     ("SKU-LAMP-001", "Desk Lamp", "Home", Decimal("1499.00"), Decimal("780.00")),
 )
+DEMO_CUSTOMERS = (
+    ("SYN-CUST-001", "Aarav Mehta (demo)", "aarav.demo@example.com"),
+    ("SYN-CUST-002", "Anaya Iyer (demo)", "anaya.demo@example.com"),
+    ("SYN-CUST-003", "Rohan Gupta (demo)", "rohan.demo@example.com"),
+    ("SYN-CUST-004", "Diya Nair (demo)", "diya.demo@example.com"),
+    ("SYN-CUST-005", "Kabir Shah (demo)", "kabir.demo@example.com"),
+    ("SYN-CUST-006", "Isha Rao (demo)", "isha.demo@example.com"),
+    ("SYN-CUST-007", "Vivaan Patel (demo)", "vivaan.demo@example.com"),
+    ("SYN-CUST-008", "Mira Das (demo)", "mira.demo@example.com"),
+)
 DEMO_SLUG = "demo"
 DEMO_USER = "local-owner"
 DEMO_CURRENCY = "INR"
@@ -33,6 +44,53 @@ DEMO_ZONE = ZoneInfo(DEMO_TIMEZONE)
 
 def stable_id(key: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"commerceos:{key}"))
+
+
+def _ensure_demo_customers(session: Session, organization_id: str) -> list[Customer]:
+    customers = []
+    for external_ref, name, email in DEMO_CUSTOMERS:
+        customer = session.scalar(
+            select(Customer).where(
+                Customer.organization_id == organization_id,
+                Customer.external_ref == external_ref,
+            )
+        )
+        if customer is None:
+            customer = Customer(
+                id=stable_id(f"customer:demo:{external_ref}"),
+                organization_id=organization_id,
+                external_ref=external_ref,
+                name=name,
+                email=email,
+            )
+            session.add(customer)
+        customers.append(customer)
+    session.flush()
+    return customers
+
+
+def _link_demo_orders(session: Session, organization_id: str, customers: list[Customer]) -> None:
+    orders = session.scalars(
+        select(Order)
+        .join(Store)
+        .where(Store.organization_id == organization_id, Order.external_ref.like("SYN-%"))
+        .order_by(Order.placed_at, Order.id)
+    ).all()
+    synthetic_orders = []
+    for order in orders:
+        placed_at = order.placed_at
+        if placed_at.tzinfo is None or placed_at.utcoffset() is None:
+            placed_at = placed_at.replace(tzinfo=UTC)
+        order_day = placed_at.astimezone(DEMO_ZONE).date()
+        if (
+            order.id == stable_id(f"order:{order_day.isoformat()}")
+            and order.external_ref == f"SYN-{order_day:%Y%m%d}"
+        ):
+            synthetic_orders.append(order)
+    customer_ids = {customer.id for customer in customers}
+    for index, order in enumerate(synthetic_orders):
+        if order.customer_id is None or order.customer_id in customer_ids:
+            order.customer_id = customers[index % len(customers)].id
 
 
 def seed_synthetic_data(
@@ -46,6 +104,9 @@ def seed_synthetic_data(
 
     existing = session.scalar(select(Organization).where(Organization.slug == DEMO_SLUG))
     if existing is not None:
+        customers = _ensure_demo_customers(session, existing.id)
+        _link_demo_orders(session, existing.id, customers)
+        session.flush()
         order_count = (
             session.scalar(
                 select(func.count())
@@ -85,10 +146,21 @@ def seed_synthetic_data(
         )
         for sku, name, category, _price, cost in PRODUCTS
     ]
+    customers = [
+        Customer(
+            id=stable_id(f"customer:demo:{external_ref}"),
+            organization_id=organization.id,
+            external_ref=external_ref,
+            name=name,
+            email=email,
+        )
+        for external_ref, name, email in DEMO_CUSTOMERS
+    ]
     session.add(organization)
     session.add(Membership(user_subject=DEMO_USER, organization_id=organization.id, role="owner"))
     session.add(store)
     session.add_all(products)
+    session.add_all(customers)
     session.flush()
 
     on_hand = [110 + index * 20 for index in range(len(products))]
@@ -105,6 +177,7 @@ def seed_synthetic_data(
             ).astimezone(UTC),
             status=order_status,
             currency=DEMO_CURRENCY,
+            customer_id=customers[day_index % len(customers)].id,
         )
         session.add(order)
 

@@ -8,6 +8,16 @@ from sqlalchemy.orm import Session
 from commerceos.auth import Principal, require_admin
 from commerceos.db import get_session
 from commerceos.models import SalesImportBatch, Store
+from commerceos.services.customers import (
+    CustomerImportConflictError,
+    CustomerImportHistoryItem,
+    CustomerImportPreview,
+    CustomerImportResult,
+    CustomerImportValidationError,
+    commit_customer_import,
+    list_customer_import_history,
+    preview_customer_import,
+)
 from commerceos.services.inventory_import import (
     InventoryImportConflictError,
     InventoryImportHistoryItem,
@@ -91,6 +101,49 @@ async def _read_csv_body(request: Request) -> bytes:
             )
         content.extend(chunk)
     return bytes(content)
+
+
+@router.get("/customers/history", response_model=list[CustomerImportHistoryItem])
+def list_customer_csv_import_history(
+    limit: int = Query(default=10, ge=1, le=50),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> list[CustomerImportHistoryItem]:
+    return list_customer_import_history(session, principal.organization_id, limit)
+
+
+@router.post(
+    "/customers/preview", response_model=CustomerImportPreview, openapi_extra=CSV_REQUEST_BODY
+)
+async def preview_customer_csv_import(
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> CustomerImportPreview:
+    content = await _read_csv_body(request)
+    return preview_customer_import(session, principal.organization_id, content)
+
+
+@router.post(
+    "/customers/commit", response_model=CustomerImportResult, openapi_extra=CSV_REQUEST_BODY
+)
+async def commit_customer_csv_import(
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> CustomerImportResult:
+    content = await _read_csv_body(request)
+    try:
+        return commit_customer_import(
+            session,
+            principal.organization_id,
+            principal.user_id,
+            content,
+        )
+    except CustomerImportValidationError as error:
+        raise HTTPException(status_code=422, detail=error.preview.model_dump(mode="json")) from error
+    except CustomerImportConflictError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 def _get_store(session: Session, principal: Principal, store_id: str) -> Store:

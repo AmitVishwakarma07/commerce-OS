@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -182,6 +183,9 @@ class Order(Base):
     store_id: Mapped[str] = mapped_column(
         ForeignKey("stores.id", ondelete="CASCADE"), nullable=False
     )
+    customer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     external_ref: Mapped[str] = mapped_column(String(100), nullable=False)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -260,6 +264,51 @@ class AgentRunAudit(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AgentConversation(Base):
+    """A private-to-user conversation retained inside one organization."""
+
+    __tablename__ = "agent_conversations"
+    __table_args__ = (
+        Index("ix_agent_conversation_owner_updated", "organization_id", "user_subject", "updated_at"),
+        CheckConstraint("length(trim(title)) > 0", name="ck_agent_conversation_title_nonempty"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AgentConversationMessage(Base):
+    __tablename__ = "agent_conversation_messages"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "position", name="uq_agent_message_position"),
+        CheckConstraint("role in ('user', 'assistant')", name="ck_agent_message_role"),
+        CheckConstraint("position >= 0", name="ck_agent_message_position_nonnegative"),
+        CheckConstraint(
+            "length(content) > 0 and length(content) <= 20000",
+            name="ck_agent_message_content_length",
+        ),
+        Index("ix_agent_message_conversation_position", "conversation_id", "position"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(10), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    agent_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_run_audits.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class ToolExecutionAudit(Base):
     __tablename__ = "tool_execution_audits"
     __table_args__ = (
@@ -313,6 +362,49 @@ class SalesImportBatch(Base):
     input_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     order_count: Mapped[int] = mapped_column(Integer, nullable=False)
     line_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Customer(Base):
+    """Organization-scoped customer identity imported from a merchant's source system."""
+
+    __tablename__ = "customers"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "external_ref", name="uq_customers_org_external_ref"),
+        CheckConstraint("length(trim(name)) > 0", name="ck_customers_name_nonempty"),
+        Index("ix_customers_organization_name", "organization_id", "name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    external_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(254))
+
+
+class CustomerImportBatch(Base):
+    """Successful customer imports; source contents are represented by their digest only."""
+
+    __tablename__ = "customer_import_batches"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "source_sha256", name="uq_customer_import_source"),
+        CheckConstraint("input_rows > 0", name="ck_customer_import_rows_positive"),
+        CheckConstraint("customers_created >= 0", name="ck_customer_import_created_nonnegative"),
+        CheckConstraint("customers_updated >= 0", name="ck_customer_import_updated_nonnegative"),
+        Index("ix_customer_import_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    customers_created: Mapped[int] = mapped_column(Integer, nullable=False)
+    customers_updated: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

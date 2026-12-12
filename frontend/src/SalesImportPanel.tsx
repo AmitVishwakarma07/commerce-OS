@@ -154,8 +154,9 @@ export function SalesImportPanel({ credentials, enabled, onImportCommitted }: Sa
 
       <p className="import-schema-note">
         Required columns: order_ref, placed_at, status, currency, sku, quantity, unit_price,
-        discount, unit_cost_at_sale. Dates need a timezone, currency must match the store, and each
-        SKU must already exist in the organization catalog.
+        discount, unit_cost_at_sale. Optional customer_ref links purchases to imported customers.
+        Dates need a timezone, currency must match the store, and each SKU must already exist in the
+        organization catalog.
       </p>
 
       {file && <div className="import-file-name">Selected: {file.name}</div>}

@@ -7,9 +7,17 @@ from sqlalchemy.orm import Session
 
 from commerceos.agents.analyst import CommerceAnalyst
 from commerceos.api.tools import get_commerce_analyst
+from commerceos.auth import Principal, get_current_principal
 from commerceos.config import Settings
 from commerceos.main import app
-from commerceos.models import AgentRunAudit, Organization, ToolExecutionAudit
+from commerceos.models import (
+    AgentConversation,
+    AgentConversationMessage,
+    AgentRunAudit,
+    Organization,
+    ToolExecutionAudit,
+)
+from commerceos.services.analyst_conversations import model_context
 
 
 class FakeResponses:
@@ -79,6 +87,7 @@ def test_analyst_calls_allowlisted_tool_and_correlates_audit_records(
     assert response.status_code == 200
     body = response.json()
     assert body["answer"] == "March sales were reported in INR."
+    assert len(body["conversation_id"]) == 36
     assert [tool["name"] for tool in body["tools_used"]] == [
         "data_coverage",
         "sales_summary",
@@ -104,10 +113,165 @@ def test_analyst_calls_allowlisted_tool_and_correlates_audit_records(
     assert run.tool_names == ["data_coverage", "sales_summary"]
     assert tool_audit.id in run.tool_audit_ids
     assert run.question_chars == len("Summarize sales for March 2025.")
+    conversation = seeded_session.get(AgentConversation, body["conversation_id"])
+    assert conversation is not None
+    messages = list(
+        seeded_session.scalars(
+            select(AgentConversationMessage)
+            .where(AgentConversationMessage.conversation_id == conversation.id)
+            .order_by(AgentConversationMessage.position)
+        )
+    )
+    assert [(message.role, message.content) for message in messages] == [
+        ("user", "Summarize sales for March 2025."),
+        ("assistant", "March sales were reported in INR."),
+    ]
+    assert all(message.agent_run_id == body["agent_run_id"] for message in messages)
+    detail = client.get(f"/api/v1/assistant/conversations/{conversation.id}")
+    assert detail.status_code == 200
+    assert detail.json()["title"] == "Summarize sales for March 2025."
+    assert len(detail.json()["messages"]) == 2
 
     runs_response = client.get("/api/v1/assistant/agent-runs")
     assert runs_response.status_code == 200
     assert runs_response.json()["items"][0]["id"] == body["agent_run_id"]
+
+
+def test_follow_up_uses_only_the_selected_conversation_history(client):
+    arguments = json.dumps({"start_date": "2025-03-01", "end_date": "2025-03-31"})
+    fake = FakeProvider(
+        [
+            model_response(calls=[function_call(arguments, call_id="call-first")]),
+            model_response(text="March sales were 10,000 INR."),
+            model_response(calls=[function_call(arguments, call_id="call-follow-up")]),
+            model_response(text="That was 2% higher than February."),
+        ]
+    )
+    set_analyst(client, fake)
+
+    first = client.post(
+        "/api/v1/assistant/ask", json={"question": "Summarize March sales."}
+    )
+    assert first.status_code == 200
+    conversation_id = first.json()["conversation_id"]
+    follow_up = client.post(
+        "/api/v1/assistant/ask",
+        json={
+            "question": "How does that compare with February?",
+            "conversation_id": conversation_id,
+        },
+    )
+
+    assert follow_up.status_code == 200
+    assert follow_up.json()["conversation_id"] == conversation_id
+    second_input = fake.responses.calls[2]["input"]
+    assert [(item["role"], item.get("content")) for item in second_input[1:4]] == [
+        ("user", "Summarize March sales."),
+        ("assistant", "March sales were 10,000 INR."),
+        ("user", "How does that compare with February?"),
+    ]
+    detail = client.get(f"/api/v1/assistant/conversations/{conversation_id}")
+    assert [message["role"] for message in detail.json()["messages"]] == [
+        "user", "assistant", "user", "assistant"
+    ]
+
+
+def test_conversations_are_private_to_the_creating_user_and_can_be_deleted(
+    client, seeded_session: Session
+):
+    fake = FakeProvider(
+        [
+            model_response(
+                calls=[
+                    function_call(
+                        json.dumps({"start_date": "2025-03-01", "end_date": "2025-03-31"})
+                    )
+                ]
+            ),
+            model_response(text="March sales were reported in INR."),
+        ]
+    )
+    set_analyst(client, fake)
+    created = client.post("/api/v1/assistant/ask", json={"question": "Summarize March."})
+    assert created.status_code == 200
+    conversation_id = created.json()["conversation_id"]
+
+    organization = seeded_session.scalar(select(Organization).where(Organization.slug == "demo"))
+    assert organization is not None
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        "another-user", organization.id, "owner"
+    )
+    assert client.get(f"/api/v1/assistant/conversations/{conversation_id}").status_code == 404
+    assert client.get("/api/v1/assistant/conversations").json()["items"] == []
+
+    other_organization = Organization(
+        id="conversation-other-org",
+        slug="conversation-other-org",
+        name="Other Conversation Tenant",
+        created_at=datetime.now(UTC),
+    )
+    other_conversation = AgentConversation(
+        id="conversation-other-id",
+        organization_id=other_organization.id,
+        user_subject="test-owner",
+        title="Other tenant conversation",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    seeded_session.add_all([other_organization, other_conversation])
+    seeded_session.flush()
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        "test-owner", organization.id, "owner"
+    )
+    assert client.get(f"/api/v1/assistant/conversations/{other_conversation.id}").status_code == 404
+
+    deleted = client.delete(f"/api/v1/assistant/conversations/{conversation_id}")
+    assert deleted.status_code == 204
+    assert client.get(f"/api/v1/assistant/conversations/{conversation_id}").status_code == 404
+    assert seeded_session.scalar(
+        select(AgentConversationMessage.id).where(
+            AgentConversationMessage.conversation_id == conversation_id
+        )
+    ) is None
+
+
+def test_conversation_context_keeps_the_recent_tail_within_message_and_character_budgets(
+    seeded_session: Session,
+):
+    organization = seeded_session.scalar(select(Organization).where(Organization.slug == "demo"))
+    assert organization is not None
+    now = datetime.now(UTC)
+    conversation = AgentConversation(
+        id="context-budget-conversation",
+        organization_id=organization.id,
+        user_subject="test-owner",
+        title="Context budget test",
+        created_at=now,
+        updated_at=now,
+    )
+    seeded_session.add(conversation)
+    seeded_session.add_all(
+        [
+            AgentConversationMessage(
+                id=f"context-budget-message-{index}",
+                conversation_id=conversation.id,
+                position=index,
+                role="user" if index % 2 == 0 else "assistant",
+                content=f"message-{index}:" + ("x" * 1080),
+                agent_run_id=None,
+                created_at=now,
+            )
+            for index in range(14)
+        ]
+    )
+    seeded_session.flush()
+
+    context = model_context(seeded_session, conversation.id)
+
+    assert len(context) <= 12
+    assert sum(len(message["content"]) for message in context) <= 12_000
+    assert context[-1]["content"].startswith("message-13:")
+    assert context[0]["content"].startswith("message-3:")
 
 
 def test_unconfigured_analyst_fails_clearly_and_records_run(client, seeded_session: Session):
@@ -125,6 +289,7 @@ def test_unconfigured_analyst_fails_clearly_and_records_run(client, seeded_sessi
     assert run is not None
     assert run.outcome == "failed"
     assert not hasattr(run, "question")
+    assert client.get("/api/v1/assistant/conversations").json()["items"] == []
 
 
 def test_provider_failure_is_audited_without_exposing_provider_error(
