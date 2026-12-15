@@ -25,6 +25,7 @@ export type CommerceAuth = {
   continueToDemo: () => Promise<void>
   signOut: () => Promise<void>
   selectOrganization: (organizationId: string) => void
+  updateOrganization: (organization: OrganizationMembership) => void
 }
 
 export const AuthContext = createContext<CommerceAuth | null>(null)

@@ -305,6 +305,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState((current) => ({ ...current, organizationId }))
   }, [state.organizations])
 
+  const updateOrganization = useCallback((organization: OrganizationMembership) => {
+    setState((current) => ({
+      ...current,
+      organizations: current.organizations.map((item) =>
+        item.organization_id === organization.organization_id ? organization : item,
+      ),
+    }))
+  }, [])
+
   const value = useMemo<CommerceAuth>(() => ({
     ...state,
     signIn,
@@ -314,7 +323,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     continueToDemo,
     signOut,
     selectOrganization,
-  }), [state, signIn, signInWithPassword, register, createWorkspace, continueToDemo, signOut, selectOrganization])
+    updateOrganization,
+  }), [state, signIn, signInWithPassword, register, createWorkspace, continueToDemo, signOut, selectOrganization, updateOrganization])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

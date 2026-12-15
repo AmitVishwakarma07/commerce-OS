@@ -1,0 +1,14 @@
+.workspace-preferences { margin: 18px 0; scroll-margin-top: 20px; }
+.preferences-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 720px; margin-top: 18px; }
+.preferences-form label { display: grid; align-content: start; gap: 6px; color: #596174; font-size: 10px; font-weight: 650; }
+.preferences-form input { width: 100%; min-height: 38px; border: 1px solid #e1e3ec; border-radius: 6px; background: #fff; padding: 0 10px; color: #3e4658; font: inherit; font-size: 11px; }
+.preferences-help { grid-column: 1 / -1; margin: 0; color: #9298a7; font-size: 9px; line-height: 1.5; }
+.preferences-form .apply-button { grid-column: 1 / -1; justify-self: start; min-width: 140px; min-height: 35px; font-size: 10px; }
+.preferences-error, .preferences-notice { margin-top: 12px; border-radius: 7px; padding: 9px 11px; font-size: 10px; }
+.preferences-error { background: #fff0ef; color: #a8423f; }
+.preferences-notice { background: #eef8f2; color: #347351; }
+
+@media (max-width: 660px) {
+  .preferences-form { grid-template-columns: 1fr; }
+  .preferences-help, .preferences-form .apply-button { grid-column: auto; }
+}

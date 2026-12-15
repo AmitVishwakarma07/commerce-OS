@@ -21,6 +21,7 @@ import { CustomerPanel } from "./CustomerPanel"
 import { AnalystAuditPanel } from "./AnalystAuditPanel"
 import { IdentityScreen } from "./IdentityScreen"
 import { TeamPanel } from "./TeamPanel"
+import { WorkspacePreferencesPanel } from "./WorkspacePreferencesPanel"
 import { InvitationAcceptance } from "./InvitationAcceptance"
 import "./App.css"
 
@@ -442,6 +443,9 @@ function App() {
               <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
             <a className="nav-item" href="#team"><Glyph name="customers" /><span>Team</span></a>
               {activeOrganization?.role === "owner" && (
+                <a className="nav-item" href="#workspace-settings"><Glyph name="spark" /><span>Settings</span></a>
+              )}
+              {activeOrganization?.role === "owner" && (
                 <a className="nav-item" href="#audits"><Glyph name="spark" /><span>Audits</span></a>
               )}
             </nav>
@@ -672,6 +676,14 @@ function App() {
               key={`team-${identity.organizationId ?? "none"}`}
               credentials={credentials}
               currentRole={activeOrganization.role}
+            />
+          )}
+          {activeOrganization?.role === "owner" && (
+            <WorkspacePreferencesPanel
+              key={`settings-${identity.organizationId ?? "none"}`}
+              organization={activeOrganization}
+              credentials={credentials}
+              onSaved={identity.updateOrganization}
             />
           )}
           <ProductImportPanel

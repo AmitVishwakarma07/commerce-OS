@@ -72,6 +72,8 @@ export type NewWorkspace = {
   business_size: "solo" | "small" | "medium" | "large" | "enterprise"
 }
 
+export type WorkspacePreferences = Pick<OrganizationMembership, "name" | "reporting_timezone">
+
 export type ApiCredentials = {
   accessToken: string | null
   organizationId: string | null
@@ -551,6 +553,17 @@ export function resetPassword(token: string, password: string, password_confirma
 export function createWorkspace(workspace: NewWorkspace): Promise<OrganizationMembership> {
   return requestJson("/api/v1/identity/organizations", anonymousCredentials, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(workspace),
+  })
+}
+
+export function updateWorkspacePreferences(
+  preferences: WorkspacePreferences,
+  credentials: ApiCredentials,
+): Promise<OrganizationMembership> {
+  return requestJson("/api/v1/identity/preferences", credentials, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(preferences),
   })
 }
 

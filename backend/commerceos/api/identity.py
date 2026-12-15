@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from commerceos.auth import get_authenticated_subject
+from commerceos.auth import Principal, get_authenticated_subject, require_owner
 from commerceos.config import Settings, get_settings
 from commerceos.db import get_session
 from commerceos.models import Membership, Organization, Store, new_id
@@ -96,6 +96,29 @@ class CreateOrganizationRequest(BaseModel):
         if not re.fullmatch(r"[A-Z]{2}", country_code):
             raise ValueError("Use the two-letter ISO country code.")
         return country_code
+
+
+class UpdateWorkspacePreferencesRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    reporting_timezone: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Workspace name must contain at least two characters.")
+        return value
+
+    @field_validator("reporting_timezone")
+    @classmethod
+    def valid_reporting_timezone(cls, value: str) -> str:
+        value = value.strip()
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("Choose a valid IANA time zone.") from error
+        return value
 
 
 @router.get("/organizations", response_model=list[OrganizationMembershipResponse])
@@ -187,6 +210,37 @@ def create_organization(
         slug=organization.slug,
         name=organization.name,
         role="owner",
+        data_mode=organization.data_mode,
+        reporting_timezone=organization.reporting_timezone,
+        business_type=organization.business_type,
+        industry=organization.industry,
+        country_code=organization.country_code,
+        website_url=organization.website_url,
+        business_size=organization.business_size,
+    )
+
+
+@router.put("/preferences", response_model=OrganizationMembershipResponse)
+def update_workspace_preferences(
+    body: UpdateWorkspacePreferencesRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    principal: Principal = Depends(require_owner),
+) -> OrganizationMembershipResponse:
+    validate_same_origin(request, settings)
+    organization = session.get(Organization, principal.organization_id)
+    if organization is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+
+    organization.name = body.name
+    organization.reporting_timezone = body.reporting_timezone
+    session.commit()
+    return OrganizationMembershipResponse(
+        organization_id=organization.id,
+        slug=organization.slug,
+        name=organization.name,
+        role=principal.role,
         data_mode=organization.data_mode,
         reporting_timezone=organization.reporting_timezone,
         business_type=organization.business_type,

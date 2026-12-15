@@ -32,7 +32,7 @@ The API is a modular monolith. FastAPI routes handle HTTP concerns; services own
 
 | Module | Responsibility |
 | --- | --- |
-| `api/identity.py`, `auth.py` | Resolve organization memberships and roles from authenticated identity plus database membership. |
+| `api/identity.py`, `auth.py` | Resolve organization memberships and roles; owner-only updates for workspace name and reporting time zone. |
 | `api/team.py`, `WorkspaceInvitation` | Organization-scoped member/role management and expiring single-use invitations tied to verified native account email. |
 | `api/imports.py`, `services/*_import.py` | Owner/admin CSV preview/commit, strict validation, atomic writes, and tenant-scoped import history. |
 | `api/customers.py`, `services/customers.py` | Owner/admin customer directory, customer CSV upserts, linked order history, and currency-aware historical metrics. |
@@ -71,6 +71,7 @@ No AI action or human-approval workflow is implemented in this MVP. If future ve
 - Customer names and email addresses are not included in Commerce Analyst tools or provider requests.
 - Analyst conversations are scoped to both organization and creating user. Conversation reads, follow-ups, and deletion verify both boundaries; successful messages can be removed by their owner.
 - CSV imports enforce size and row limits, strict schemas, business validation, atomic commits, and exact-file idempotence.
+- Workspace preferences are owner-only. Reporting time zones must be valid IANA names and affect date grouping without rewriting stored UTC timestamps.
 - Tool errors avoid storing malformed raw arguments. The analyst treats user and tool content as data rather than instructions.
 - Local Compose binds published ports to loopback and defaults to the development identity. Do not expose that mode to an untrusted network.
 
@@ -82,7 +83,7 @@ For a repeatable local stack, see the Docker Compose instructions in the root RE
 
 ## Future roadmap
 
-1. Validate catalog, customer, sales, and stock workflows with operators; add role-aware team management and workspace preferences.
+1. Validate catalog, customer, sales, stock, team, and reporting preferences with operators; refine the workflows from observed feedback.
 2. Add source integrations only when credentials, sync semantics, and reconciliation are defined.
 3. Add returns, refunds, expenses, and advertising after modeling their accounting effects and source data.
 4. Add forecasting or anomaly detection only with enough clean historical data and measurable evaluation criteria.
