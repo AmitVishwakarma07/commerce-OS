@@ -11,8 +11,8 @@ import {
   type AnalystAnswer,
   type DashboardData,
   type InventoryItem,
+  type ProfitTrendPoint,
   type ProfitSummary,
-  type SalesTrendPoint,
   type SalesSummary,
 } from "./api"
 import { AnalystChatPanel } from "./AnalystChatPanel"
@@ -109,10 +109,22 @@ function Glyph({ name }: { name: "overview" | "sales" | "inventory" | "customers
   return <svg aria-hidden="true" viewBox="0 0 24 24" className="glyph" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>
 }
 
-function SalesChart({ points, currency }: { points: SalesTrendPoint[]; currency: string }) {
-  const values = points.map((point) => Number(point.net_sales))
+type FinancialChartPoint = { date: string; amount: string }
+
+function FinancialTrendChart({
+  points,
+  currency,
+  metric,
+  emptyMessage,
+}: {
+  points: FinancialChartPoint[]
+  currency: string
+  metric: string
+  emptyMessage: string
+}) {
+  const values = points.map((point) => Number(point.amount))
   if (points.length === 0) {
-    return <div className="chart-empty">No completed sales in this date range.</div>
+    return <div className="chart-empty">{emptyMessage}</div>
   }
 
   const width = 760
@@ -123,19 +135,23 @@ function SalesChart({ points, currency }: { points: SalesTrendPoint[]; currency:
   const bottom = 36
   const plotWidth = width - left - right
   const plotHeight = height - top - bottom
-  const max = Math.max(...values, 1)
+  const minValue = Math.min(...values, 0)
+  const maxValue = Math.max(...values, 0)
+  const max = minValue === maxValue ? maxValue + 1 : maxValue
+  const valueRange = max - minValue
+  const zeroY = top + (max / valueRange) * plotHeight
   const pointsOnChart = values.map((value, index) => {
     const x = left + (values.length === 1 ? plotWidth / 2 : (index / (values.length - 1)) * plotWidth)
-    const y = top + plotHeight - (value / max) * plotHeight
+    const y = top + ((max - value) / valueRange) * plotHeight
     return { x, y, value, date: points[index].date }
   })
   const line = pointsOnChart.map(({ x, y }) => `${x},${y}`).join(" ")
-  const area = `${left},${top + plotHeight} ${line} ${left + plotWidth},${top + plotHeight}`
+  const area = `${left},${zeroY} ${line} ${left + plotWidth},${zeroY}`
   const labels = [points[0], points[Math.floor((points.length - 1) / 2)], points[points.length - 1]]
 
   return (
     <div className="chart-wrap">
-      <svg className="sales-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Daily net sales in ${currency}`}>
+      <svg className="sales-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Daily ${metric.toLowerCase()} in ${currency}`}>
         <defs>
           <linearGradient id="sales-fill" x1="0" x2="0" y1="0" y2="1">
             <stop offset="0%" stopColor="#6b5ce7" stopOpacity=".22" />
@@ -144,7 +160,7 @@ function SalesChart({ points, currency }: { points: SalesTrendPoint[]; currency:
         </defs>
         {[0, 1, 2, 3].map((step) => {
           const y = top + (plotHeight / 3) * step
-          const value = max * (1 - step / 3)
+          const value = max - (valueRange * step) / 3
           return (
             <g key={step}>
               <line x1={left} x2={width - right} y1={y} y2={y} className="chart-grid" />
@@ -153,10 +169,11 @@ function SalesChart({ points, currency }: { points: SalesTrendPoint[]; currency:
           )
         })}
         <polygon points={area} fill="url(#sales-fill)" />
+        <line x1={left} x2={width - right} y1={zeroY} y2={zeroY} className="chart-zero" />
         <polyline points={line} fill="none" className="chart-line" />
         {pointsOnChart.filter((_, index) => index === 0 || index === pointsOnChart.length - 1 || index % 5 === 0).map((point) => (
           <circle key={point.date} cx={point.x} cy={point.y} r="3.5" className="chart-point">
-            <title>{`${fullDate(point.date)} · ${currencyValue(point.value, currency)}`}</title>
+            <title>{`${fullDate(point.date)} · ${metric}: ${currencyValue(point.value, currency)}`}</title>
           </circle>
         ))}
         {labels.map((point, index) => {
@@ -193,6 +210,7 @@ function App() {
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [currency, setCurrency] = useState("")
+  const [trendMode, setTrendMode] = useState<"sales" | "profit">("sales")
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [exportingRefunds, setExportingRefunds] = useState(false)
@@ -311,6 +329,16 @@ function App() {
   const trend = useMemo(
     () => report?.trend.filter((point) => point.currency === chosenCurrency) ?? [],
     [report, chosenCurrency],
+  )
+  const profitTrend = useMemo<ProfitTrendPoint[]>(
+    () => report?.profitTrend.filter((point) => point.currency === chosenCurrency) ?? [],
+    [report, chosenCurrency],
+  )
+  const financialTrend = useMemo<FinancialChartPoint[]>(
+    () => trendMode === "sales"
+      ? trend.map((point) => ({ date: point.date, amount: point.net_sales }))
+      : profitTrend.map((point) => ({ date: point.date, amount: point.operating_profit })),
+    [trend, trendMode, profitTrend],
   )
   const products = useMemo(
     () => report?.products.filter((product) => product.currency === chosenCurrency) ?? [],
@@ -693,13 +721,26 @@ function App() {
           <section className="content-grid">
             <article className="panel sales-panel" id="sales">
               <div className="panel-heading">
-                <div><div className="panel-title-row"><h2>Sales trend</h2><span className="panel-badge">DAILY</span></div><p>Net sales movement across the selected period.</p></div>
-                {coverage && coverage.currencies.length > 1 ? (
-                  <label className="currency-select"><span>Currency</span><select value={chosenCurrency} onChange={(event) => setCurrency(event.target.value)}>{coverage.currencies.map((item) => <option key={item}>{item}</option>)}</select></label>
-                ) : <span className="currency-pill">{chosenCurrency}</span>}
+                <div><div className="panel-title-row"><h2>{trendMode === "sales" ? "Sales trend" : "Operating profit trend"}</h2><span className="panel-badge">DAILY</span></div><p>{trendMode === "sales" ? "Net sales movement across the selected period." : "Daily operating profit after recorded expenses."}</p></div>
+                <div className="trend-panel-controls">
+                  <div className="trend-mode" role="group" aria-label="Trend metric">
+                    <button type="button" aria-pressed={trendMode === "sales"} onClick={() => setTrendMode("sales")}>Sales</button>
+                    <button type="button" aria-pressed={trendMode === "profit"} onClick={() => setTrendMode("profit")}>Operating profit</button>
+                  </div>
+                  {coverage && coverage.currencies.length > 1 ? (
+                    <label className="currency-select"><span>Currency</span><select value={chosenCurrency} onChange={(event) => setCurrency(event.target.value)}>{coverage.currencies.map((item) => <option key={item}>{item}</option>)}</select></label>
+                  ) : <span className="currency-pill">{chosenCurrency}</span>}
+                </div>
               </div>
-              {loading && !report ? <div className="chart-skeleton" aria-label="Loading sales trend"><span /><span /><span /></div> : <SalesChart points={trend} currency={chosenCurrency} />}
-              <div className="chart-legend"><span className="legend-dot" />Net sales <span className="chart-period">{startDate && endDate ? `${shortDate(startDate)} — ${shortDate(endDate)}` : ""}</span></div>
+              {loading && !report
+                ? <div className="chart-skeleton" aria-label="Loading financial trend"><span /><span /><span /></div>
+                : <FinancialTrendChart
+                  points={financialTrend}
+                  currency={chosenCurrency}
+                  metric={trendMode === "sales" ? "Net sales" : "Operating profit"}
+                  emptyMessage={trendMode === "sales" ? "No completed sales in this date range." : "No financial activity in this date range."}
+                />}
+              <div className="chart-legend"><span className="legend-dot" />{trendMode === "sales" ? "Net sales" : "Operating profit"}<span className="chart-period">{startDate && endDate ? `${shortDate(startDate)} — ${shortDate(endDate)}` : ""}</span></div>
             </article>
 
             <article className="panel inventory-summary" id="inventory">

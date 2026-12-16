@@ -365,6 +365,19 @@ export type SalesTrendPoint = {
   orders_count: number
 }
 
+export type ProfitTrendPoint = {
+  date: string
+  currency: string
+  refunds: string
+  net_sales: string
+  cost_of_goods_sold: string
+  cost_of_goods_reversed: string
+  gross_profit: string
+  gross_margin_pct: string | null
+  operating_expenses: string
+  operating_profit: string
+}
+
 export type TopProduct = {
   product_id: string
   sku: string
@@ -439,6 +452,7 @@ export type DashboardData = {
   summary: SalesSummary
   profit: ProfitSummary
   trend: SalesTrendPoint[]
+  profitTrend: ProfitTrendPoint[]
   products: TopProduct[]
   inventory: InventoryHealth
 }
@@ -941,13 +955,15 @@ export function getDashboardData(
   return Promise.all([
     getJson<SalesSummary>(`/api/v1/analytics/sales?${range}`, credentials, signal),
     getJson<{ points: SalesTrendPoint[] }>(`/api/v1/analytics/sales/trend?${range}`, credentials, signal),
+    getJson<{ points: ProfitTrendPoint[] }>(`/api/v1/analytics/profit/trend?${range}`, credentials, signal),
     getJson<{ items: TopProduct[] }>(`/api/v1/analytics/products/top?${range}&limit=5`, credentials, signal),
     getJson<InventoryHealth>(`/api/v1/analytics/inventory/health?${inventoryQuery}`, credentials, signal),
     getJson<ProfitSummary>(`/api/v1/analytics/profit?${range}`, credentials, signal),
-  ]).then(([summary, trend, products, inventory, profit]) => ({
+  ]).then(([summary, trend, profitTrend, products, inventory, profit]) => ({
     summary,
     profit,
     trend: trend.points,
+    profitTrend: profitTrend.points,
     products: products.items,
     inventory,
   }))
