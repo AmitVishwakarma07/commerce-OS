@@ -52,6 +52,13 @@ function spendLabel(customer: CustomerDirectoryItem): string {
     .join(" · ")
 }
 
+function refundLabel(customer: CustomerDirectoryItem): string {
+  return customer.spend_by_currency
+    .filter((value) => Number(value.refunds) > 0)
+    .map((value) => `${formatCurrency(value.refunds, value.currency)} refunded`)
+    .join(" · ")
+}
+
 export function CustomerPanel({ credentials, enabled, refreshKey, onImportCommitted }: CustomerPanelProps) {
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<CustomerImportPreview | null>(null)
@@ -198,7 +205,7 @@ export function CustomerPanel({ credentials, enabled, refreshKey, onImportCommit
                       </button>
                     </td>
                     <td>{customer.completed_orders}{customer.repeat_customer ? <span className="repeat-marker">Repeat</span> : ""}</td>
-                    <td>{spendLabel(customer)}</td>
+                    <td>{spendLabel(customer)}{refundLabel(customer) && <small className="customer-refund-note">{refundLabel(customer)}</small>}</td>
                     <td>{customer.last_order_at ? formatTimestamp(customer.last_order_at) : "—"}</td>
                     <td><span className={`customer-recency recency-${customer.recency}`}>{recencyLabel(customer.recency)}</span></td>
                   </tr>
@@ -234,13 +241,14 @@ export function CustomerPanel({ credentials, enabled, refreshKey, onImportCommit
                 </div>
                 <p className="customer-profile-summary">
                   {profile.completed_orders} completed orders · {spendLabel(profile)} lifetime net sales
+                  {refundLabel(profile) && <> · {refundLabel(profile)}</>}
                 </p>
                 <div className="customer-order-list">
                   {profile.recent_orders.map((order) => (
                     <div key={`${order.order_ref}-${order.placed_at}`}>
                       <span><strong>{order.order_ref}</strong><small>{order.store_name} · {formatTimestamp(order.placed_at)}</small></span>
                       <span className={`order-status order-${order.status}`}>{order.status}</span>
-                      <strong>{formatCurrency(order.net_sales, order.currency)}</strong>
+                      <span className="customer-order-value"><strong>{formatCurrency(order.net_sales, order.currency)}</strong>{Number(order.refunds) > 0 && <small>{formatCurrency(order.refunds, order.currency)} refunded</small>}</span>
                     </div>
                   ))}
                   {!profile.recent_orders.length && <p>No linked orders yet. Add customer_ref to matching sales CSV rows.</p>}

@@ -1481,10 +1481,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .customer-import h3 { margin: 0; color: #3d4555; font-size: 12px; }
 .customer-profile-heading p { margin: 4px 0 0; color: #858c9b; font-size: 9px; }
 .customer-profile-summary { margin: 10px 0; color: #596173; font-size: 9px; }
+.customer-refund-note { display: block; margin-top: 4px; color: #9a6571; font-size: 8px; }
 .customer-order-list { display: grid; gap: 1px; }
 .customer-order-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; border-top: 1px solid #efedf6; padding: 8px 0; color: #596173; font-size: 9px; }
 .customer-order-list > div > span:first-child { display: grid; gap: 3px; }
 .customer-order-list small { color: #9299a8; font-size: 8px; }
+.customer-order-value { display: grid; justify-items: end; gap: 3px; }
 .customer-order-list > p { margin: 8px 0 2px; color: #9299a8; font-size: 9px; }
 .order-status { text-transform: capitalize; }
 .order-cancelled { color: #aa6666; }

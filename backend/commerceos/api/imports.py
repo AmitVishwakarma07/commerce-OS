@@ -38,6 +38,18 @@ from commerceos.services.product_import import (
     list_product_import_history,
     preview_product_import,
 )
+from commerceos.services.refund_import import (
+    RefundImportConflictError,
+    RefundImportHistoryItem,
+    RefundImportPreview,
+    RefundImportResult,
+    RefundImportValidationError,
+    RefundTransactionHistoryItem,
+    commit_refund_import,
+    list_refund_import_history,
+    list_refund_transactions,
+    preview_refund_import,
+)
 from commerceos.services.sales_import import (
     MAX_IMPORT_BYTES,
     SalesImportConflictError,
@@ -236,6 +248,55 @@ async def commit_sales_csv_import(
             detail=error.preview.model_dump(mode="json"),
         ) from error
     except SalesImportConflictError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+
+@router.get("/refunds/history", response_model=list[RefundImportHistoryItem])
+def list_refund_csv_import_history(
+    limit: int = Query(default=10, ge=1, le=50),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> list[RefundImportHistoryItem]:
+    return list_refund_import_history(session, principal.organization_id, limit)
+
+
+@router.get("/refunds/transactions", response_model=list[RefundTransactionHistoryItem])
+def list_refund_csv_transactions(
+    limit: int = Query(default=20, ge=1, le=100),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> list[RefundTransactionHistoryItem]:
+    return list_refund_transactions(session, principal.organization_id, limit)
+
+
+@router.post("/refunds/preview", response_model=RefundImportPreview, openapi_extra=CSV_REQUEST_BODY)
+async def preview_refund_csv_import(
+    store_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> RefundImportPreview:
+    store = _get_store(session, principal, store_id)
+    content = await _read_csv_body(request)
+    return preview_refund_import(session, principal.organization_id, store, content)
+
+
+@router.post("/refunds/commit", response_model=RefundImportResult, openapi_extra=CSV_REQUEST_BODY)
+async def commit_refund_csv_import(
+    store_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> RefundImportResult:
+    store = _get_store(session, principal, store_id)
+    content = await _read_csv_body(request)
+    try:
+        return commit_refund_import(
+            session, principal.organization_id, principal.user_id, store, content
+        )
+    except RefundImportValidationError as error:
+        raise HTTPException(status_code=422, detail=error.preview.model_dump(mode="json")) from error
+    except RefundImportConflictError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 

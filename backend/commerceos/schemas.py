@@ -9,6 +9,7 @@ class SalesCurrencyMetric(BaseModel):
     currency: str
     gross_sales: Decimal
     discounts: Decimal
+    refunds: Decimal
     net_sales: Decimal
     units_sold: int
     orders_count: int
@@ -23,8 +24,10 @@ class SalesAnalyticsResponse(BaseModel):
 
 class ProfitCurrencyMetric(BaseModel):
     currency: str
+    refunds: Decimal
     net_sales: Decimal
     cost_of_goods_sold: Decimal
+    cost_of_goods_reversed: Decimal
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
     units_sold: int
@@ -41,8 +44,10 @@ class ProfitAnalyticsResponse(BaseModel):
 class ProfitTrendPoint(BaseModel):
     date: date
     currency: str
+    refunds: Decimal
     net_sales: Decimal
     cost_of_goods_sold: Decimal
+    cost_of_goods_reversed: Decimal
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
 
@@ -64,6 +69,7 @@ class AnalyticsCoverageResponse(BaseModel):
 class SalesTrendPoint(BaseModel):
     date: date
     currency: str
+    refunds: Decimal
     net_sales: Decimal
     units_sold: int
     orders_count: int
@@ -81,6 +87,7 @@ class TopProductMetric(BaseModel):
     product_name: str
     category: str
     currency: str
+    refunds: Decimal
     net_sales: Decimal
     units_sold: int
     orders_count: int

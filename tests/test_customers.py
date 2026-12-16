@@ -141,12 +141,13 @@ def test_sales_import_can_link_tenant_customer_and_customer_profile_shows_actual
     assert item["completed_orders"] == 1
     assert item["repeat_customer"] is False
     assert item["spend_by_currency"] == [
-        {"currency": "INR", "orders_count": 1, "net_sales": "190.00", "average_order_value": "190.00"}
+        {"currency": "INR", "orders_count": 1, "refunds": "0.00", "net_sales": "190.00", "average_order_value": "190.00"}
     ]
 
     profile = client.get(f"/api/v1/customers/{customer.id}")
     assert profile.status_code == 200
     assert profile.json()["recent_orders"][0]["order_ref"] == "CUST-ORDER-1"
+    assert Decimal(profile.json()["recent_orders"][0]["refunds"]) == Decimal("0.00")
     assert Decimal(profile.json()["recent_orders"][0]["net_sales"]) == Decimal("190.00")
 
 

@@ -77,7 +77,7 @@ Owners can inspect recent analyst runs and tool calls in the dashboard's Analyst
 
 ## Phase 5: gross profitability
 
-Profit analytics use each order line's cost snapshot at sale: gross profit is net sales less cost of goods sold, and gross margin is gross profit divided by positive net sales. Results stay separated by order currency, with no FX conversion; cost snapshots are assumed to use that same currency. This is not net or operating profit; expenses, advertising, tax, shipping, and refunds are not modeled.
+Profit analytics use each order line's cost snapshot at sale: gross profit is net sales less adjusted cost of goods sold, and gross margin is gross profit divided by positive net sales. Merchandise refunds reduce net sales on their refund date; cost reverses only for explicitly restocked quantities. Results stay separated by order currency, with no FX conversion; cost snapshots are assumed to use that same currency. This is not net or operating profit; expenses, advertising, tax, and shipping are not modeled.
 
 ## Phase 6: analyst evaluation
 
@@ -89,13 +89,14 @@ Run `python -m commerceos.evaluation` from the repository root after the local d
 - `GET /api/v1/analytics/coverage`
 - `GET /api/v1/analytics/sales?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/sales/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads a tenant-scoped sales line report for the selected local-date range. It includes order and product references, quantities, discounts, net sales, cost snapshots, and gross profit; spreadsheet formula-like text cells are escaped.
+- `GET /api/v1/analytics/refunds/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads tenant-scoped refund lines by local refund date, including source batch and importing actor; spreadsheet formula-like text cells are escaped.
 - `GET /api/v1/analytics/sales/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/products/top?start_date=2025-03-01&end_date=2025-03-31&limit=5`
 - `GET /api/v1/analytics/inventory/health?as_of=2025-03-31&lookback_days=30`
 
-Net sales means line item price times quantity minus line discount for completed orders. Tax, shipping, refunds, and operating expenses are not modeled. Inventory availability is on-hand less reserved; days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Date boundaries and coverage use the organization's reporting time zone; stored timestamps remain UTC. Future-dated orders and inventory are excluded from reports, and sales CSV imports reject future orders.
+Gross sales means line item price times quantity for completed orders. Net sales subtract line discounts and merchandise refunds processed in the selected period; tax, shipping, and operating expenses are excluded. Sold units and order counts remain gross. Explicitly restocked refund quantities reverse captured cost of goods sold, but do not change inventory; inventory availability comes from physical snapshots. Days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Date boundaries and coverage use the organization's reporting time zone; stored timestamps remain UTC. Future-dated orders, refunds, and inventory are excluded from reports, and sales/refund CSV imports reject future timestamps.
 
 ## Identity, workspaces, and tenant access
 
@@ -146,6 +147,15 @@ POS-1001,2025-04-01T10:30:00+05:30,completed,INR,SKU-TEE-001,2,799.00,50.00,350.
 Each row is one order line. `unit_price` and `unit_cost_at_sale` are per-unit amounts; `discount` is the total discount for the line. Amounts allow at most two decimal places, and discount cannot exceed quantity multiplied by unit price. `placed_at` must include a timezone. The SKU must already exist in the selected organization, currency must match the store, and each order's rows must agree on date, status, and currency. Existing order references are rejected. Files are limited to 10 MiB and 20,000 rows. The original file and its name are not stored; the audit record stores its SHA-256 digest, row counts, store, importing subject, and timestamp. Inventory is not imported by this endpoint.
 
 The owner/admin import API exposes `GET /api/v1/imports/stores`, `GET /api/v1/imports/sales/history`, and `POST /api/v1/imports/sales/preview?store_id=...` / `POST /api/v1/imports/sales/commit?store_id=...`. The POST body is the raw CSV with `Content-Type: text/csv`.
+
+Owners and admins can import source refund records from the dashboard. Refunds are linked to an existing completed order and its SKU lines; imported records are append-only and exact-file idempotent. The UTF-8 CSV uses:
+
+```csv
+refund_ref,order_ref,refunded_at,sku,quantity,restocked_quantity,refund_amount
+RET-2001,POS-1001,2025-04-04T13:20:00+05:30,SKU-TEE-001,1,1,749.00
+```
+
+`refund_amount` is the merchandise amount in the order currency, after discounts, and excludes tax and shipping. A refund reference can span multiple lines for the same order. Cumulative refunded quantity cannot exceed sold quantity, cumulative restocked quantity cannot exceed refunded quantity, and cumulative refund amount cannot exceed the original discounted line total. Refund dates must include a timezone and cannot precede the order. Refunds are reported on their processing date; they do not rewrite original order periods. Only restocked quantities reverse captured product cost. Inventory is never automatically increased; record a physical count through an inventory snapshot or stocktake. API routes are `GET /api/v1/imports/refunds/history`, `GET /api/v1/imports/refunds/transactions`, and `POST /api/v1/imports/refunds/preview?store_id=...` / `POST /api/v1/imports/refunds/commit?store_id=...`. The `0015_refund_ledger` migration must be applied first.
 
 Owners and admins can also append inventory snapshots for a store in their organization. The UTF-8 CSV uses one timezone-aware observation time shared by every row:
 

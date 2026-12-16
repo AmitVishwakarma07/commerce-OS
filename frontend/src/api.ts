@@ -126,6 +126,46 @@ export type SalesImportResult = {
 
 export type SalesImportHistoryItem = Omit<SalesImportResult, "already_imported">
 
+export type RefundImportPreview = {
+  store_id: string
+  source_sha256: string
+  valid: boolean
+  input_rows: number
+  refund_count: number
+  line_count: number
+  error_count: number
+  errors: SalesImportIssue[]
+  already_imported: boolean
+  import_batch_id: string | null
+}
+export type RefundImportResult = {
+  import_batch_id: string
+  store_id: string
+  source_sha256: string
+  input_rows: number
+  refund_count: number
+  line_count: number
+  created_at: string
+  already_imported: boolean
+}
+export type RefundImportHistoryItem = Omit<RefundImportResult, "already_imported"> & {
+  user_subject: string
+}
+export type RefundTransaction = {
+  refund_id: string
+  refund_line_id: string
+  refund_ref: string
+  order_ref: string
+  refunded_at: string
+  currency: string
+  sku: string
+  quantity: number
+  restocked_quantity: number
+  refund_amount: string
+  import_batch_id: string
+  imported_by: string
+}
+
 export type ProductImportIssue = SalesImportIssue
 
 export type ProductImportPreview = {
@@ -207,6 +247,7 @@ export type CustomerImportHistoryItem = Omit<CustomerImportResult, "already_impo
 export type CustomerCurrencyValue = {
   currency: string
   orders_count: number
+  refunds: string
   net_sales: string
   average_order_value: string
 }
@@ -233,6 +274,7 @@ export type CustomerProfile = CustomerDirectoryItem & {
     placed_at: string
     status: "completed" | "cancelled"
     currency: string
+    refunds: string
     net_sales: string
     store_name: string
   }>
@@ -242,6 +284,7 @@ export type CurrencyMetric = {
   currency: string
   gross_sales: string
   discounts: string
+  refunds: string
   net_sales: string
   units_sold: number
   orders_count: number
@@ -256,8 +299,10 @@ export type SalesSummary = {
 
 export type ProfitMetric = {
   currency: string
+  refunds: string
   net_sales: string
   cost_of_goods_sold: string
+  cost_of_goods_reversed: string
   gross_profit: string
   gross_margin_pct: string | null
   units_sold: number
@@ -274,6 +319,7 @@ export type ProfitSummary = {
 export type SalesTrendPoint = {
   date: string
   currency: string
+  refunds: string
   net_sales: string
   units_sold: number
   orders_count: number
@@ -285,6 +331,7 @@ export type TopProduct = {
   product_name: string
   category: string
   currency: string
+  refunds: string
   net_sales: string
   units_sold: number
   orders_count: number
@@ -581,6 +628,20 @@ export function getSalesImportHistory(
   return getJson("/api/v1/imports/sales/history", credentials, signal)
 }
 
+export function getRefundImportHistory(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<RefundImportHistoryItem[]> {
+  return getJson("/api/v1/imports/refunds/history", credentials, signal)
+}
+
+export function getRefundTransactions(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<RefundTransaction[]> {
+  return getJson("/api/v1/imports/refunds/transactions?limit=20", credentials, signal)
+}
+
 export function getProductImportHistory(
   credentials: ApiCredentials,
   signal?: AbortSignal,
@@ -700,6 +761,22 @@ export function commitSalesImport(
   return postCsv("/api/v1/imports/sales/commit", file, credentials, { store_id: storeId })
 }
 
+export function previewRefundImport(
+  storeId: string,
+  file: File,
+  credentials: ApiCredentials,
+): Promise<RefundImportPreview> {
+  return postCsv("/api/v1/imports/refunds/preview", file, credentials, { store_id: storeId })
+}
+
+export function commitRefundImport(
+  storeId: string,
+  file: File,
+  credentials: ApiCredentials,
+): Promise<RefundImportResult> {
+  return postCsv("/api/v1/imports/refunds/commit", file, credentials, { store_id: storeId })
+}
+
 export function previewProductImport(
   file: File,
   credentials: ApiCredentials,
@@ -754,6 +831,15 @@ export function exportSalesCsv(
 ): Promise<Blob> {
   const range = query({ start_date: startDate, end_date: endDate })
   return getBlob(`/api/v1/analytics/sales/export.csv?${range}`, credentials)
+}
+
+export function exportRefundsCsv(
+  startDate: string,
+  endDate: string,
+  credentials: ApiCredentials,
+): Promise<Blob> {
+  const range = query({ start_date: startDate, end_date: endDate })
+  return getBlob(`/api/v1/analytics/refunds/export.csv?${range}`, credentials)
 }
 
 export function getDashboardData(

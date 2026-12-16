@@ -23,6 +23,7 @@ from commerceos.services.analytics import (
     sales_trend,
     top_products,
 )
+from commerceos.services.refund_export import refund_report_csv
 from commerceos.services.sales_export import sales_report_csv
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
@@ -65,6 +66,22 @@ def export_sales_report(
     filename = f"commerceos-sales-{start_date.isoformat()}-to-{end_date.isoformat()}.csv"
     return Response(
         content=sales_report_csv(session, principal.organization_id, start_date, end_date),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/refunds/export.csv", response_class=Response)
+def export_refund_report(
+    start_date: date = Query(..., description="First included organization-local refund date."),
+    end_date: date = Query(..., description="Last included organization-local refund date."),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_analyst),
+) -> Response:
+    _validate_date_window(start_date, end_date)
+    filename = f"commerceos-refunds-{start_date.isoformat()}-to-{end_date.isoformat()}.csv"
+    return Response(
+        content=refund_report_csv(session, principal.organization_id, start_date, end_date),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

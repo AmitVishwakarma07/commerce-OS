@@ -395,6 +395,82 @@ class SalesImportBatch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class RefundImportBatch(Base):
+    """Successful refund CSV imports; source content is represented by its hash only."""
+
+    __tablename__ = "refund_import_batches"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "store_id", "source_sha256", name="uq_refund_import_source"
+        ),
+        CheckConstraint("input_rows > 0", name="ck_refund_import_input_rows_positive"),
+        CheckConstraint("refund_count > 0", name="ck_refund_import_count_positive"),
+        CheckConstraint("line_count > 0", name="ck_refund_import_lines_positive"),
+        Index("ix_refund_import_organization_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False
+    )
+    user_subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    refund_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    line_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Refund(Base):
+    __tablename__ = "refunds"
+    __table_args__ = (
+        UniqueConstraint("store_id", "external_ref", name="uq_refunds_store_external_ref"),
+        Index("ix_refunds_store_refunded_at", "store_id", "refunded_at"),
+        Index("ix_refunds_order", "order_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    store_id: Mapped[str] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False
+    )
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False
+    )
+    import_batch_id: Mapped[str] = mapped_column(
+        ForeignKey("refund_import_batches.id", ondelete="RESTRICT"), nullable=False
+    )
+    external_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    refunded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RefundLine(Base):
+    __tablename__ = "refund_lines"
+    __table_args__ = (
+        UniqueConstraint("refund_id", "order_line_id", name="uq_refund_line_order_line"),
+        CheckConstraint("quantity > 0", name="ck_refund_line_quantity_positive"),
+        CheckConstraint("restocked_quantity >= 0", name="ck_refund_line_restocked_nonnegative"),
+        CheckConstraint(
+            "restocked_quantity <= quantity", name="ck_refund_line_restocked_lte_quantity"
+        ),
+        CheckConstraint("refund_amount >= 0", name="ck_refund_line_amount_nonnegative"),
+        Index("ix_refund_line_order_line", "order_line_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    refund_id: Mapped[str] = mapped_column(
+        ForeignKey("refunds.id", ondelete="CASCADE"), nullable=False
+    )
+    order_line_id: Mapped[str] = mapped_column(
+        ForeignKey("order_lines.id", ondelete="CASCADE"), nullable=False
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    restocked_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    refund_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+
 class Customer(Base):
     """Organization-scoped customer identity imported from a merchant's source system."""
 

@@ -11,7 +11,7 @@ from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,8 @@ from commerceos.models import (
     Order,
     OrderLine,
     Organization,
+    Refund,
+    RefundLine,
     Store,
     new_id,
 )
@@ -74,6 +76,7 @@ class CustomerImportHistoryItem(BaseModel):
 class CustomerCurrencyValue(BaseModel):
     currency: str
     orders_count: int
+    refunds: Decimal
     net_sales: Decimal
     average_order_value: Decimal
 
@@ -98,10 +101,12 @@ class CustomerDirectoryResponse(BaseModel):
 
 
 class CustomerRecentOrder(BaseModel):
+    order_id: str
     order_ref: str
     placed_at: datetime
     status: str
     currency: str
+    refunds: Decimal
     net_sales: Decimal
     store_name: str
 
@@ -425,14 +430,36 @@ def _directory_data(
     by_customer: dict[str, list[CustomerCurrencyValue]] = {}
     orders_by_customer: dict[str, int] = {}
     last_by_customer: dict[str, datetime] = {}
+    refund_rows = session.execute(
+        select(
+            Order.customer_id,
+            Order.currency,
+            func.sum(RefundLine.refund_amount).label("refunds"),
+        )
+        .join(Refund, and_(Refund.order_id == Order.id, Refund.store_id == Order.store_id))
+        .join(RefundLine, RefundLine.refund_id == Refund.id)
+        .join(Store, Store.id == Refund.store_id)
+        .where(
+            Store.organization_id == organization_id,
+            Order.customer_id.in_(customer_ids),
+            Order.status == "completed",
+            Refund.refunded_at <= datetime.now(UTC),
+        )
+        .group_by(Order.customer_id, Order.currency)
+    ).all()
+    refunds_by_customer_currency = {
+        (row.customer_id, row.currency): Decimal(row.refunds or 0) for row in refund_rows
+    }
     for row in aggregates:
         customer_id = row.customer_id
         count = int(row.orders_count)
-        net_sales = Decimal(row.net_sales or 0)
+        refunds = refunds_by_customer_currency.get((customer_id, row.currency), Decimal("0.00"))
+        net_sales = Decimal(row.net_sales or 0) - refunds
         by_customer.setdefault(customer_id, []).append(
             CustomerCurrencyValue(
                 currency=row.currency,
                 orders_count=count,
+                refunds=refunds,
                 net_sales=net_sales,
                 average_order_value=(net_sales / count).quantize(Decimal("0.01")),
             )
@@ -522,6 +549,7 @@ def get_customer_profile(
         return None
     recent_rows = session.execute(
         select(
+            Order.id.label("order_id"),
             Order.external_ref,
             Order.placed_at,
             Order.status,
@@ -538,16 +566,39 @@ def get_customer_profile(
         .order_by(Order.placed_at.desc(), Order.id)
         .limit(10)
     ).all()
+    order_ids = [row.order_id for row in recent_rows]
+    recent_refunds = {
+        row.order_id: Decimal(row.refunds or 0)
+        for row in session.execute(
+            select(Refund.order_id.label("order_id"), func.sum(RefundLine.refund_amount).label("refunds"))
+            .join(RefundLine, RefundLine.refund_id == Refund.id)
+            .join(Order, and_(Order.id == Refund.order_id, Order.store_id == Refund.store_id))
+            .join(Store, Store.id == Refund.store_id)
+            .where(
+                Store.organization_id == organization_id,
+                Order.id.in_(order_ids),
+                Refund.order_id.in_(order_ids),
+                Refund.refunded_at <= datetime.now(UTC),
+            )
+            .group_by(Refund.order_id)
+        )
+    } if order_ids else {}
     item = directory[0]
     return CustomerProfile(
         **item.model_dump(),
         recent_orders=[
             CustomerRecentOrder(
+                order_id=row.order_id,
                 order_ref=row.external_ref,
                 placed_at=row.placed_at,
                 status=row.status,
                 currency=row.currency,
-                net_sales=(Decimal(row.net_sales) if row.status == "completed" else Decimal("0.00")),
+                refunds=recent_refunds.get(row.order_id, Decimal("0.00")),
+                net_sales=(
+                    Decimal(row.net_sales) - recent_refunds.get(row.order_id, Decimal("0.00"))
+                    if row.status == "completed"
+                    else Decimal("0.00")
+                ),
                 store_name=row.store_name,
             )
             for row in recent_rows

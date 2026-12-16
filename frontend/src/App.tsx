@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   exportSalesCsv,
+  exportRefundsCsv,
   getCoverage,
   getDashboardData,
   getSalesSummary,
@@ -15,6 +16,7 @@ import { AnalystChatPanel } from "./AnalystChatPanel"
 import { useCommerceAuth } from "./useCommerceAuth"
 import { ProductImportPanel } from "./ProductImportPanel"
 import { SalesImportPanel } from "./SalesImportPanel"
+import { RefundImportPanel } from "./RefundImportPanel"
 import { InventoryImportPanel } from "./InventoryImportPanel"
 import { InventoryStocktakePanel } from "./InventoryStocktakePanel"
 import { CustomerPanel } from "./CustomerPanel"
@@ -186,6 +188,7 @@ function App() {
   const [currency, setCurrency] = useState("")
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
+  const [exportingRefunds, setExportingRefunds] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [analystAnswer, setAnalystAnswer] = useState<AnalystAnswer | null>(null)
@@ -331,6 +334,29 @@ function App() {
     }
   }
 
+  async function downloadRefundReport() {
+    const exportStart = report?.summary.start_date
+    const exportEnd = report?.summary.end_date
+    if (!exportStart || !exportEnd || exportingRefunds) return
+    setExportingRefunds(true)
+    setExportError(null)
+    try {
+      const blob = await exportRefundsCsv(exportStart, exportEnd, credentials)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `commerceos-refunds-${exportStart}-to-${exportEnd}.csv`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Could not export the refund ledger.")
+    } finally {
+      setExportingRefunds(false)
+    }
+  }
+
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!coverage?.sales_end_date || !startDate || !endDate) return
@@ -441,6 +467,7 @@ function App() {
             <div className="nav-label">MANAGE</div>
             <nav className="side-nav" aria-label="Workspace management">
               <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
+              <a className="nav-item" href="#refunds"><Glyph name="sales" /><span>Refunds</span></a>
             <a className="nav-item" href="#team"><Glyph name="customers" /><span>Team</span></a>
               {activeOrganization?.role === "owner" && (
                 <a className="nav-item" href="#workspace-settings"><Glyph name="spark" /><span>Settings</span></a>
@@ -517,6 +544,9 @@ function App() {
               <button className="export-button" type="button" onClick={() => void downloadSalesReport()} disabled={loading || exporting || !report}>
                 {exporting ? "Exporting…" : "Export CSV"}
               </button>
+              <button className="export-button" type="button" onClick={() => void downloadRefundReport()} disabled={loading || exportingRefunds || !report}>
+                {exportingRefunds ? "Exporting…" : "Export refunds"}
+              </button>
             </form>
           </section>
 
@@ -537,7 +567,7 @@ function App() {
             <article className="metric-card metric-card-primary">
               <div className="metric-top"><span className="metric-label">Net sales</span><span className="metric-icon purple"><Glyph name="sales" /></span></div>
               <div className="metric-value">{metric ? currencyValue(metric.net_sales, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
-              <div className="metric-caption">After discounts · completed orders</div>
+              <div className="metric-caption">After discounts and refunds processed in this period</div>
               <div className="metric-accent-line" />
             </article>
             <article className="metric-card">
@@ -694,6 +724,12 @@ function App() {
           />
           <SalesImportPanel
             key={`sales-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+            onImportCommitted={refreshAfterImport}
+          />
+          <RefundImportPanel
+            key={`refunds-${identity.organizationId ?? "none"}`}
             credentials={credentials}
             enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
             onImportCommitted={refreshAfterImport}

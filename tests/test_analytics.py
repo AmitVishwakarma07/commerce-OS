@@ -30,7 +30,7 @@ def test_sales_summary_returns_defined_currency_metrics(client):
     body = response.json()
     assert body["start_date"] == "2025-03-01"
     assert body["end_date"] == "2025-03-31"
-    assert "Tax, shipping, refunds" in body["definition"]
+    assert "Refunds exclude tax and shipping" in body["definition"]
     assert len(body["metrics_by_currency"]) == 1
     metric = body["metrics_by_currency"][0]
     assert metric["currency"] == "INR"
