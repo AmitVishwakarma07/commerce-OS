@@ -892,6 +892,16 @@ export function getSalesSummary(
   return getJson(`/api/v1/analytics/sales?${range}`, credentials, signal)
 }
 
+export function getProfitSummary(
+  startDate: string,
+  endDate: string,
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<ProfitSummary> {
+  const range = query({ start_date: startDate, end_date: endDate })
+  return getJson(`/api/v1/analytics/profit?${range}`, credentials, signal)
+}
+
 export function exportSalesCsv(
   startDate: string,
   endDate: string,

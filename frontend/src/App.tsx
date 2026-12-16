@@ -5,11 +5,13 @@ import {
   exportExpensesCsv,
   getCoverage,
   getDashboardData,
+  getProfitSummary,
   getSalesSummary,
   type AnalyticsCoverage,
   type AnalystAnswer,
   type DashboardData,
   type InventoryItem,
+  type ProfitSummary,
   type SalesTrendPoint,
   type SalesSummary,
 } from "./api"
@@ -183,7 +185,10 @@ function App() {
   }), [identity.accessToken, identity.organizationId])
   const [coverage, setCoverage] = useState<AnalyticsCoverage | null>(null)
   const [report, setReport] = useState<DashboardData | null>(null)
-  const [comparisonReport, setComparisonReport] = useState<SalesSummary | null>(null)
+  const [comparisonReport, setComparisonReport] = useState<{
+    sales: SalesSummary
+    profit: ProfitSummary
+  } | null>(null)
   const [comparisonPeriod, setComparisonPeriod] = useState<DateRange | null>(null)
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
@@ -218,7 +223,10 @@ function App() {
       const [dashboardResult, comparisonResult] = await Promise.allSettled([
         getDashboardData(range.start, range.end, inventoryAsOf, credentials, controller.signal),
         compareRange
-          ? getSalesSummary(compareRange.start, compareRange.end, credentials, controller.signal)
+          ? Promise.all([
+            getSalesSummary(compareRange.start, compareRange.end, credentials, controller.signal),
+            getProfitSummary(compareRange.start, compareRange.end, credentials, controller.signal),
+          ]).then(([sales, profit]) => ({ sales, profit }))
           : Promise.resolve(null),
       ])
       if (dashboardResult.status === "rejected") throw dashboardResult.reason
@@ -268,7 +276,7 @@ function App() {
         setStartDate(start)
         setEndDate(end)
         const range = { start, end }
-        await loadDashboard(range, available.inventory_as_of, previousPeriod(range, available.sales_start_date))
+        await loadDashboard(range, available.inventory_as_of, previousPeriod(range, available.reporting_start_date))
       } catch (cause) {
         if (!(cause instanceof Error && cause.name === "AbortError")) {
           setError(cause instanceof Error ? cause.message : "Could not load dashboard data.")
@@ -292,9 +300,13 @@ function App() {
       .sort((left, right) => Math.abs(Number(right.amount)) - Math.abs(Number(left.amount)) || left.category.localeCompare(right.category)),
     [report, chosenCurrency],
   )
-  const comparisonMetric = comparisonReport?.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const comparisonMetric = comparisonReport?.sales.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const comparisonProfitMetric = comparisonReport?.profit.metrics_by_currency.find((item) => item.currency === chosenCurrency)
   const revenueGrowthPct = comparisonMetric && Number(comparisonMetric.net_sales) > 0
     ? ((Number(metric?.net_sales ?? 0) / Number(comparisonMetric.net_sales)) - 1) * 100
+    : null
+  const operatingProfitChange = comparisonReport && (profitMetric || comparisonProfitMetric)
+    ? Number(profitMetric?.operating_profit ?? 0) - Number(comparisonProfitMetric?.operating_profit ?? 0)
     : null
   const trend = useMemo(
     () => report?.trend.filter((point) => point.currency === chosenCurrency) ?? [],
@@ -406,7 +418,7 @@ function App() {
       return
     }
     const range = { start: startDate, end: endDate }
-    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.sales_start_date))
+    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.reporting_start_date))
   }
 
   function applyPreset(preset: 7 | 30 | 90 | "all" | "current-month" | "previous-month" | "year-to-date") {
@@ -438,7 +450,7 @@ function App() {
     setStartDate(start)
     setEndDate(presetEnd)
     const range = { start, end: presetEnd }
-    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.sales_start_date))
+    void loadDashboard(range, coverage.inventory_as_of, previousPeriod(range, coverage.reporting_start_date))
   }
 
   const selectedRangeLabel = startDate && endDate ? `${shortDate(startDate)} – ${shortDate(endDate)}, ${endDate.slice(0, 4)}` : "Loading date range"
@@ -590,7 +602,7 @@ function App() {
 
           {exportError && <div className="export-error" role="alert">{exportError}</div>}
 
-          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.reporting_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of, previousPeriod({ start: startDate, end: endDate }, coverage.sales_start_date)) : window.location.reload()}>Retry</button></div>}
+          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.reporting_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of, previousPeriod({ start: startDate, end: endDate }, coverage.reporting_start_date)) : window.location.reload()}>Retry</button></div>}
 
           {!loading && !error && coverage && !coverage.reporting_end_date && (
             <div className="empty-banner"><span className="empty-icon"><Glyph name="spark" /></span><div><strong>No Data Available</strong><p>{activeOrganization?.data_mode === "demo" ? "Run the synthetic seed command to load the local demo dataset." : "Import Required: upload your sales CSV to see business performance here."}</p></div></div>
@@ -648,6 +660,17 @@ function App() {
               <div className="metric-top"><span className="metric-label">Operating profit</span><span className="metric-icon purple"><Glyph name="sales" /></span></div>
               <div className="metric-value">{profitMetric ? currencyValue(profitMetric.operating_profit, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
               <div className="metric-caption">Gross profit minus recorded operating expenses</div>
+              <div className={`metric-comparison ${operatingProfitChange === null ? "" : operatingProfitChange > 0 ? "positive" : operatingProfitChange < 0 ? "negative" : "neutral"}`}>
+                {!comparisonPeriod
+                  ? "Prior period unavailable"
+                  : comparisonReport === null
+                    ? "Comparison data unavailable"
+                    : operatingProfitChange === null
+                      ? "No comparable currency data"
+                      : operatingProfitChange === 0
+                        ? "No change vs prior period"
+                        : `${operatingProfitChange > 0 ? "+" : "−"}${currencyValue(Math.abs(operatingProfitChange), chosenCurrency)} vs prior period`}
+              </div>
               <div className="metric-accent-line" />
             </article>
             <article className="metric-card">
