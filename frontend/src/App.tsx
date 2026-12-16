@@ -286,6 +286,12 @@ function App() {
   const chosenCurrency = currency || report?.summary.metrics_by_currency[0]?.currency || coverage?.currencies[0] || "INR"
   const metric = report?.summary.metrics_by_currency.find((item) => item.currency === chosenCurrency)
   const profitMetric = report?.profit.metrics_by_currency.find((item) => item.currency === chosenCurrency)
+  const expensesByCategory = useMemo(
+    () => (report?.profit.expenses_by_category ?? [])
+      .filter((item) => item.currency === chosenCurrency)
+      .sort((left, right) => Math.abs(Number(right.amount)) - Math.abs(Number(left.amount)) || left.category.localeCompare(right.category)),
+    [report, chosenCurrency],
+  )
   const comparisonMetric = comparisonReport?.metrics_by_currency.find((item) => item.currency === chosenCurrency)
   const revenueGrowthPct = comparisonMetric && Number(comparisonMetric.net_sales) > 0
     ? ((Number(metric?.net_sales ?? 0) / Number(comparisonMetric.net_sales)) - 1) * 100
@@ -736,6 +742,29 @@ function App() {
               <div className="stock-note"><span className="note-mark">i</span><span>Cover uses the latest snapshot and 30-day completed sales.</span></div>
             </article>
           </section>
+
+          <article className="panel table-panel expense-breakdown-panel">
+            <div className="panel-heading table-heading">
+              <div><div className="panel-title-row"><h2>Expenses by category</h2><span className="panel-badge">{chosenCurrency}</span></div><p>Recorded amounts in the selected reporting period.</p></div>
+              <span className="table-period">{startDate && endDate ? `${shortDate(startDate)} – ${shortDate(endDate)}` : ""}</span>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>CATEGORY</th><th className="align-right">SIGNED TOTAL</th></tr></thead>
+                <tbody>
+                  {expensesByCategory.map((item) => (
+                    <tr key={`${item.currency}-${item.category}`}>
+                      <td>{item.category}</td>
+                      <td className="align-right sales-cell">{currencyValue(item.amount, chosenCurrency)}</td>
+                    </tr>
+                  ))}
+                  {loading && !report && <tr><td colSpan={2} className="table-empty">Loading expense categories…</td></tr>}
+                  {!loading && expensesByCategory.length === 0 && <tr><td colSpan={2} className="table-empty">No recorded expenses in this period.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-footer"><span>Credits and corrections reduce category totals</span><span>{expensesByCategory.length} categories</span></div>
+          </article>
 
           <CustomerPanel
             key={`customers-${identity.organizationId ?? "none"}`}

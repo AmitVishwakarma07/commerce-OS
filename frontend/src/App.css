@@ -1085,6 +1085,10 @@
   margin-top: 16px;
 }
 
+.expense-breakdown-panel {
+  margin-top: 16px;
+}
+
 .table-panel,
 .stock-panel {
   min-height: 300px;
