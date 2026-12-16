@@ -3,7 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from commerceos.auth import Principal, require_analyst
+from commerceos.auth import Principal, require_admin, require_analyst
 from commerceos.db import get_session
 from commerceos.schemas import (
     AnalyticsCoverageResponse,
@@ -23,6 +23,7 @@ from commerceos.services.analytics import (
     sales_trend,
     top_products,
 )
+from commerceos.services.expense_export import expense_report_csv
 from commerceos.services.refund_export import refund_report_csv
 from commerceos.services.sales_export import sales_report_csv
 
@@ -46,8 +47,8 @@ def read_analytics_coverage(
 
 @router.get("/sales", response_model=SalesAnalyticsResponse)
 def read_sales_summary(
-    start_date: date = Query(..., description="First included organization-local order date."),
-    end_date: date = Query(..., description="Last included organization-local order date."),
+    start_date: date = Query(..., description="First included organization-local sales/refund date."),
+    end_date: date = Query(..., description="Last included organization-local sales/refund date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> SalesAnalyticsResponse:
@@ -87,10 +88,26 @@ def export_refund_report(
     )
 
 
+@router.get("/expenses/export.csv", response_class=Response)
+def export_expense_report(
+    start_date: date = Query(..., description="First included organization-local expense date."),
+    end_date: date = Query(..., description="Last included organization-local expense date."),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> Response:
+    _validate_date_window(start_date, end_date)
+    filename = f"commerceos-expenses-{start_date.isoformat()}-to-{end_date.isoformat()}.csv"
+    return Response(
+        content=expense_report_csv(session, principal.organization_id, start_date, end_date),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/profit", response_model=ProfitAnalyticsResponse)
 def read_profit_summary(
-    start_date: date = Query(..., description="First included organization-local order date."),
-    end_date: date = Query(..., description="Last included organization-local order date."),
+    start_date: date = Query(..., description="First included local order, refund, or expense date."),
+    end_date: date = Query(..., description="Last included local order, refund, or expense date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> ProfitAnalyticsResponse:
@@ -100,8 +117,8 @@ def read_profit_summary(
 
 @router.get("/profit/trend", response_model=ProfitTrendResponse)
 def read_profit_trend(
-    start_date: date = Query(..., description="First included organization-local order date."),
-    end_date: date = Query(..., description="Last included organization-local order date."),
+    start_date: date = Query(..., description="First included local order, refund, or expense date."),
+    end_date: date = Query(..., description="Last included local order, refund, or expense date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> ProfitTrendResponse:
@@ -111,8 +128,8 @@ def read_profit_trend(
 
 @router.get("/sales/trend", response_model=SalesTrendResponse)
 def read_sales_trend(
-    start_date: date = Query(..., description="First included organization-local order date."),
-    end_date: date = Query(..., description="Last included organization-local order date."),
+    start_date: date = Query(..., description="First included organization-local sales/refund date."),
+    end_date: date = Query(..., description="Last included organization-local sales/refund date."),
     session: Session = Depends(get_session),
     principal: Principal = Depends(require_analyst),
 ) -> SalesTrendResponse:

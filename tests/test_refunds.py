@@ -135,6 +135,7 @@ def test_refund_import_is_atomic_idempotent_and_reduces_reports_on_refund_date(
 
     coverage = client.get("/api/v1/analytics/coverage").json()
     assert coverage["sales_end_date"] == "2025-04-04"
+    assert coverage["reporting_end_date"] == "2025-04-04"
 
     directory = client.get("/api/v1/customers", params={"search": buyer.external_ref}).json()
     customer_metric = directory["items"][0]["spend_by_currency"][0]

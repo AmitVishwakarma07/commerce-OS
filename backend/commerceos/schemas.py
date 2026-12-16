@@ -30,8 +30,16 @@ class ProfitCurrencyMetric(BaseModel):
     cost_of_goods_reversed: Decimal
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
+    operating_expenses: Decimal
+    operating_profit: Decimal
     units_sold: int
     orders_count: int
+
+
+class ExpenseCategoryMetric(BaseModel):
+    currency: str
+    category: str
+    amount: Decimal
 
 
 class ProfitAnalyticsResponse(BaseModel):
@@ -39,6 +47,7 @@ class ProfitAnalyticsResponse(BaseModel):
     end_date: date
     definition: str
     metrics_by_currency: list[ProfitCurrencyMetric]
+    expenses_by_category: list[ExpenseCategoryMetric]
 
 
 class ProfitTrendPoint(BaseModel):
@@ -50,6 +59,8 @@ class ProfitTrendPoint(BaseModel):
     cost_of_goods_reversed: Decimal
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
+    operating_expenses: Decimal
+    operating_profit: Decimal
 
 
 class ProfitTrendResponse(BaseModel):
@@ -62,6 +73,8 @@ class ProfitTrendResponse(BaseModel):
 class AnalyticsCoverageResponse(BaseModel):
     sales_start_date: date | None
     sales_end_date: date | None
+    reporting_start_date: date | None
+    reporting_end_date: date | None
     inventory_as_of: date | None
     currencies: list[str]
 

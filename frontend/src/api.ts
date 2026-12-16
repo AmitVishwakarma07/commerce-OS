@@ -1,6 +1,8 @@
 export type AnalyticsCoverage = {
   sales_start_date: string | null
   sales_end_date: string | null
+  reporting_start_date: string | null
+  reporting_end_date: string | null
   inventory_as_of: string | null
   currencies: string[]
 }
@@ -165,6 +167,41 @@ export type RefundTransaction = {
   import_batch_id: string
   imported_by: string
 }
+export type ExpenseImportPreview = {
+  source_sha256: string
+  valid: boolean
+  input_rows: number
+  expense_count: number
+  total_by_currency: Record<string, string>
+  error_count: number
+  errors: SalesImportIssue[]
+  already_imported: boolean
+  import_batch_id: string | null
+}
+export type ExpenseImportResult = {
+  import_batch_id: string
+  source_sha256: string
+  input_rows: number
+  expense_count: number
+  created_at: string
+  already_imported: boolean
+}
+export type ExpenseImportHistoryItem = Omit<ExpenseImportResult, "already_imported"> & {
+  user_subject: string
+}
+export type ExpenseTransaction = {
+  expense_id: string
+  expense_ref: string
+  incurred_at: string
+  currency: string
+  category: string
+  description: string | null
+  amount: string
+  import_batch_id: string
+  imported_by: string
+  imported_at: string
+}
+export type ExpenseCategoryMetric = { currency: string; category: string; amount: string }
 
 export type ProductImportIssue = SalesImportIssue
 
@@ -305,6 +342,8 @@ export type ProfitMetric = {
   cost_of_goods_reversed: string
   gross_profit: string
   gross_margin_pct: string | null
+  operating_expenses: string
+  operating_profit: string
   units_sold: number
   orders_count: number
 }
@@ -314,6 +353,7 @@ export type ProfitSummary = {
   end_date: string
   definition: string
   metrics_by_currency: ProfitMetric[]
+  expenses_by_category: ExpenseCategoryMetric[]
 }
 
 export type SalesTrendPoint = {
@@ -642,6 +682,20 @@ export function getRefundTransactions(
   return getJson("/api/v1/imports/refunds/transactions?limit=20", credentials, signal)
 }
 
+export function getExpenseImportHistory(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<ExpenseImportHistoryItem[]> {
+  return getJson("/api/v1/imports/expenses/history", credentials, signal)
+}
+
+export function getExpenseTransactions(
+  credentials: ApiCredentials,
+  signal?: AbortSignal,
+): Promise<ExpenseTransaction[]> {
+  return getJson("/api/v1/imports/expenses/transactions?limit=20", credentials, signal)
+}
+
 export function getProductImportHistory(
   credentials: ApiCredentials,
   signal?: AbortSignal,
@@ -777,6 +831,20 @@ export function commitRefundImport(
   return postCsv("/api/v1/imports/refunds/commit", file, credentials, { store_id: storeId })
 }
 
+export function previewExpenseImport(
+  file: File,
+  credentials: ApiCredentials,
+): Promise<ExpenseImportPreview> {
+  return postCsv("/api/v1/imports/expenses/preview", file, credentials)
+}
+
+export function commitExpenseImport(
+  file: File,
+  credentials: ApiCredentials,
+): Promise<ExpenseImportResult> {
+  return postCsv("/api/v1/imports/expenses/commit", file, credentials)
+}
+
 export function previewProductImport(
   file: File,
   credentials: ApiCredentials,
@@ -840,6 +908,15 @@ export function exportRefundsCsv(
 ): Promise<Blob> {
   const range = query({ start_date: startDate, end_date: endDate })
   return getBlob(`/api/v1/analytics/refunds/export.csv?${range}`, credentials)
+}
+
+export function exportExpensesCsv(
+  startDate: string,
+  endDate: string,
+  credentials: ApiCredentials,
+): Promise<Blob> {
+  const range = query({ start_date: startDate, end_date: endDate })
+  return getBlob(`/api/v1/analytics/expenses/export.csv?${range}`, credentials)
 }
 
 export function getDashboardData(

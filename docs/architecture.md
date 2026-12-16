@@ -4,7 +4,7 @@
 
 CommerceOS helps commerce owners and analysts answer sales, gross-profit, stock, and customer-history questions from one organization-scoped workspace. It accepts catalog, customer, sales, and inventory CSVs, calculates metrics deterministically, and offers a bounded read-only analyst for natural-language questions.
 
-The MVP does not connect to marketplaces or payment systems. Refunds can be imported as an auditable ledger against completed order lines; automatic return authorization, payment-provider actions, advertising, operating expenses, reviews, support cases, predictive forecasting, RAG, autonomous actions, and multi-agent orchestration remain future work. Customer intelligence is descriptive only and uses imported customer and order links; it does not predict lifetime value or infer customer attributes.
+The MVP does not connect to marketplaces or payment systems. Refunds can be imported as an auditable ledger against completed order lines, and source-recorded operating expenses can be imported at organization level. Automatic return authorization, payment-provider actions, advertising attribution, reviews, support cases, predictive forecasting, RAG, autonomous actions, and multi-agent orchestration remain future work. Customer intelligence is descriptive only and uses imported customer and order links; it does not predict lifetime value or infer customer attributes.
 
 ## Runtime architecture
 
@@ -36,6 +36,7 @@ The API is a modular monolith. FastAPI routes handle HTTP concerns; services own
 | `api/team.py`, `WorkspaceInvitation` | Organization-scoped member/role management and expiring single-use invitations tied to verified native account email. |
 | `api/imports.py`, `services/*_import.py` | Owner/admin CSV preview/commit, strict validation, atomic writes, and tenant-scoped import history. |
 | `services/refund_import.py`, `services/refund_export.py` | Owner/admin refund CSV imports, order-line validation, append-only ledger history, and line-level exports. |
+| `services/expense_import.py`, `services/expense_export.py` | Owner/admin source-recorded expense imports, audit history, and tenant-scoped exports. |
 | `api/customers.py`, `services/customers.py` | Owner/admin customer directory, customer CSV upserts, linked order history, and currency-aware historical metrics. |
 | `api/inventory.py`, `services/stocktakes.py` | Owner/admin physical counts, append-only inventory snapshots, and actor/reason audit history. |
 | `services/analytics.py`, `api/analytics.py` | Deterministic sales, gross-profit, product, coverage, and inventory calculations. |
@@ -50,11 +51,12 @@ An organization owns memberships, invitations, products, customers, and stores. 
 - Gross sales are completed line quantity multiplied by unit price. Net sales subtract line discounts and merchandise refunds on the refund processing date; refund amounts exclude tax and shipping.
 - Cost of goods sold uses the order line's captured unit cost multiplied by quantity. Only explicitly restocked refund quantities reverse that captured cost; gross profit is net sales less adjusted cost of goods sold.
 - Refund imports cannot exceed each completed order line's sold quantity or discounted line value. They do not mutate inventory: inventory counts remain authoritative, and refunded/restocked quantities are surfaced separately from gross sales units and orders.
+- Operating profit equals gross profit less source-recorded expenses grouped by incurred date and currency. Expenses are organization-level; CommerceOS does not estimate unentered amounts, spread a payment across periods, or allocate costs to products or stores.
 - Metrics stay grouped by currency. CommerceOS does not invent foreign-exchange rates.
 - Customer spend includes completed linked orders and remains grouped by currency. Recency is descriptive: recent (at most 30 days), cooling (31–90 days), or dormant (over 90 days), using the workspace reporting timezone. No score is presented as predictive lifetime value.
 - Available inventory is on-hand less reserved, floored at zero. Incoming inventory is reported separately.
 - Days of cover uses completed units sold during the requested window and is not a forecast.
-- Order and inventory dates are filtered and grouped in each organization's reporting time zone; timestamps remain stored in UTC. Definitions and known exclusions travel with API responses.
+- Order, refund, expense, and inventory dates are filtered and grouped in each organization's reporting time zone; timestamps remain stored in UTC. Definitions and known exclusions travel with API responses.
 
 These calculations run in application code and SQLAlchemy queries, never in the language model.
 
@@ -87,7 +89,7 @@ For a repeatable local stack, see the Docker Compose instructions in the root RE
 
 1. Validate catalog, customer, sales, stock, team, and reporting preferences with operators; refine the workflows from observed feedback.
 2. Add source integrations only when credentials, sync semantics, and reconciliation are defined.
-3. Add expenses and advertising after modeling their accounting effects and source data; connect returns workflows only after defining authorization and inventory reconciliation.
+3. Add advertising attribution after defining source data and cost semantics; connect returns workflows only after defining authorization and inventory reconciliation.
 4. Add forecasting or anomaly detection only with enough clean historical data and measurable evaluation criteria.
 5. Add RAG only when users need answers grounded in business documents; keep retrieved text separate from trusted instructions.
 6. Add proposed actions and approval only after explicit risk, permission, idempotency, and rollback design.

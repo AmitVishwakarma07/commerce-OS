@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from commerceos.models import (
+    Expense,
     InventorySnapshot,
     Order,
     OrderLine,
@@ -17,6 +18,7 @@ from commerceos.models import (
 )
 from commerceos.schemas import (
     AnalyticsCoverageResponse,
+    ExpenseCategoryMetric,
     InventoryHealthResponse,
     InventoryItem,
     ProfitAnalyticsResponse,
@@ -39,8 +41,10 @@ SALES_DEFINITION = (
 PROFIT_DEFINITION = (
     "Gross profit equals net sales less cost of goods sold. Net sales subtracts merchandise "
     "refunds on their refund date; cost of goods sold reverses the captured unit cost only for "
-    "explicitly restocked quantities. Tax, shipping, advertising, and operating expenses are "
-    "excluded. Results stay grouped by order currency, with no FX conversion."
+    "explicitly restocked quantities. Operating profit subtracts recorded operating expenses "
+    "on their incurred dates. Expenses are source-reported and are not estimated or allocated. "
+    "Tax and shipping treatment follows the amount provided by the source. Results stay grouped "
+    "by currency, with no FX conversion."
 )
 INVENTORY_DEFINITION = (
     "Available units equal on-hand less reserved. Days of cover uses completed units sold "
@@ -120,6 +124,35 @@ def _refund_totals_by_currency(
         row.currency: (Decimal(row.refunds or 0), Decimal(row.cost_of_goods_reversed or 0))
         for row in rows
     }
+
+
+def _expense_totals_by_currency_and_category(
+    session: Session, organization_id: str, start: datetime, end: datetime
+) -> tuple[dict[str, Decimal], list[ExpenseCategoryMetric]]:
+    rows = session.execute(
+        select(
+            Expense.currency,
+            Expense.category,
+            func.sum(Expense.amount).label("amount"),
+        )
+        .where(
+            Expense.organization_id == organization_id,
+            Expense.incurred_at >= start,
+            Expense.incurred_at < end,
+            Expense.incurred_at <= datetime.now(UTC),
+        )
+        .group_by(Expense.currency, Expense.category)
+        .order_by(Expense.currency, Expense.category)
+    )
+    totals: dict[str, Decimal] = {}
+    breakdown = []
+    for row in rows:
+        amount = Decimal(row.amount or 0)
+        totals[row.currency] = totals.get(row.currency, Decimal("0.00")) + amount
+        breakdown.append(
+            ExpenseCategoryMetric(currency=row.currency, category=row.category, amount=amount)
+        )
+    return totals, breakdown
 
 
 def sales_summary(
@@ -224,8 +257,14 @@ def profit_summary(
         _start_of_day(start_date, timezone),
         _end_exclusive(end_date, timezone),
     )
+    expenses_by_currency, expense_breakdown = _expense_totals_by_currency_and_category(
+        session,
+        organization_id,
+        _start_of_day(start_date, timezone),
+        _end_exclusive(end_date, timezone),
+    )
     metrics: list[ProfitCurrencyMetric] = []
-    for currency in sorted(set(sales_by_currency) | set(refund_totals)):
+    for currency in sorted(set(sales_by_currency) | set(refund_totals) | set(expenses_by_currency)):
         row = sales_by_currency.get(currency)
         refund_amount, cost_reversed = refund_totals.get(
             currency, (Decimal("0.00"), Decimal("0.00"))
@@ -234,6 +273,7 @@ def profit_summary(
         net_sales = base_net_sales - refund_amount
         cogs = (Decimal(row.cost_of_goods_sold or 0) if row else Decimal("0.00")) - cost_reversed
         gross_profit = net_sales - cogs
+        operating_expenses = expenses_by_currency.get(currency, Decimal("0.00"))
         metrics.append(
             ProfitCurrencyMetric(
                 currency=currency,
@@ -243,6 +283,8 @@ def profit_summary(
                 cost_of_goods_reversed=cost_reversed,
                 gross_profit=gross_profit,
                 gross_margin_pct=_gross_margin_pct(gross_profit, net_sales),
+                operating_expenses=operating_expenses,
+                operating_profit=gross_profit - operating_expenses,
                 units_sold=int(row.units_sold) if row else 0,
                 orders_count=int(row.orders_count) if row else 0,
             )
@@ -252,6 +294,7 @@ def profit_summary(
         end_date=end_date,
         definition=PROFIT_DEFINITION,
         metrics_by_currency=metrics,
+        expenses_by_category=expense_breakdown,
     )
 
 
@@ -287,17 +330,18 @@ def profit_trend(
         .group_by(placed_at, Order.currency)
         .order_by(placed_at, Order.currency)
     )
-    daily: dict[tuple[date, str], tuple[Decimal, Decimal, Decimal, Decimal]] = {}
+    daily: dict[tuple[date, str], tuple[Decimal, Decimal, Decimal, Decimal, Decimal]] = {}
     for row in session.execute(statement):
         key = (_local_date(row.placed_at, timezone), row.currency)
-        prior_sales, prior_cogs, refunds, reversed_cogs = daily.get(
-            key, (Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        prior_sales, prior_cogs, refunds, reversed_cogs, expenses = daily.get(
+            key, (Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
         )
         daily[key] = (
             prior_sales + row.net_sales,
             prior_cogs + row.cost_of_goods_sold,
             refunds,
             reversed_cogs,
+            expenses,
         )
     refund_statement = (
         select(
@@ -329,17 +373,45 @@ def profit_trend(
     )
     for row in session.execute(refund_statement):
         key = (_local_date(row.refunded_at, timezone), row.currency)
-        prior_sales, prior_cogs, prior_refunds, prior_reversed = daily.get(
-            key, (Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        prior_sales, prior_cogs, prior_refunds, prior_reversed, prior_expenses = daily.get(
+            key, (Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
         )
         daily[key] = (
             prior_sales,
             prior_cogs,
             prior_refunds + row.refunds,
             prior_reversed + row.cost_of_goods_reversed,
+            prior_expenses,
+        )
+    expense_statement = (
+        select(
+            Expense.incurred_at.label("incurred_at"),
+            Expense.currency.label("currency"),
+            func.sum(Expense.amount).label("amount"),
+        )
+        .where(
+            Expense.organization_id == organization_id,
+            Expense.incurred_at >= _start_of_day(start_date, timezone),
+            Expense.incurred_at < _end_exclusive(end_date, timezone),
+            Expense.incurred_at <= now,
+        )
+        .group_by(Expense.incurred_at, Expense.currency)
+        .order_by(Expense.incurred_at, Expense.currency)
+    )
+    for row in session.execute(expense_statement):
+        key = (_local_date(row.incurred_at, timezone), row.currency)
+        prior_sales, prior_cogs, prior_refunds, prior_reversed, prior_expenses = daily.get(
+            key, (Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        )
+        daily[key] = (
+            prior_sales,
+            prior_cogs,
+            prior_refunds,
+            prior_reversed,
+            prior_expenses + row.amount,
         )
     points: list[ProfitTrendPoint] = []
-    for (day, currency), (base_sales, base_cogs, refunds, reversed_cogs) in sorted(daily.items()):
+    for (day, currency), (base_sales, base_cogs, refunds, reversed_cogs, expenses) in sorted(daily.items()):
         net_sales = base_sales - refunds
         cogs = base_cogs - reversed_cogs
         gross_profit = net_sales - cogs
@@ -353,6 +425,8 @@ def profit_trend(
                 cost_of_goods_reversed=reversed_cogs,
                 gross_profit=gross_profit,
                 gross_margin_pct=_gross_margin_pct(gross_profit, net_sales),
+                operating_expenses=expenses,
+                operating_profit=gross_profit - expenses,
             )
         )
     return ProfitTrendResponse(
@@ -383,6 +457,12 @@ def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCover
             Refund.refunded_at <= now,
         )
     ).one()
+    expense_bounds = session.execute(
+        select(func.min(Expense.incurred_at), func.max(Expense.incurred_at)).where(
+            Expense.organization_id == organization_id,
+            Expense.incurred_at <= now,
+        )
+    ).one()
     inventory_latest = session.scalar(
         select(func.max(InventorySnapshot.observed_at))
         .join(Store, Store.id == InventorySnapshot.store_id)
@@ -391,7 +471,7 @@ def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCover
             InventorySnapshot.observed_at <= now,
         )
     )
-    currencies = session.scalars(
+    sales_currencies = set(session.scalars(
         select(Order.currency)
         .join(Store, Store.id == Order.store_id)
         .where(
@@ -401,7 +481,20 @@ def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCover
         )
         .distinct()
         .order_by(Order.currency)
-    ).all()
+    ).all())
+    expense_currencies = set(
+        session.scalars(
+            select(Expense.currency)
+            .where(Expense.organization_id == organization_id, Expense.incurred_at <= now)
+            .distinct()
+        ).all()
+    )
+    reporting_start_values = [
+        value for value in (sales_bounds[0], refund_bounds[0], expense_bounds[0]) if value is not None
+    ]
+    reporting_end_values = [
+        value for value in (sales_bounds[1], refund_bounds[1], expense_bounds[1]) if value is not None
+    ]
     return AnalyticsCoverageResponse(
         sales_start_date=(
             _local_date(min(value for value in (sales_bounds[0], refund_bounds[0]) if value), timezone)
@@ -413,8 +506,14 @@ def analytics_coverage(session: Session, organization_id: str) -> AnalyticsCover
             if sales_bounds[1] or refund_bounds[1]
             else None
         ),
+        reporting_start_date=(
+            _local_date(min(reporting_start_values), timezone) if reporting_start_values else None
+        ),
+        reporting_end_date=(
+            _local_date(max(reporting_end_values), timezone) if reporting_end_values else None
+        ),
         inventory_as_of=_local_date(inventory_latest, timezone) if inventory_latest else None,
-        currencies=list(currencies),
+        currencies=sorted(sales_currencies | expense_currencies),
     )
 
 

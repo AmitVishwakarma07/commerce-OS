@@ -132,7 +132,7 @@ def _run_profit_trend(session: Session, organization_id: str, raw: BaseModel) ->
 DEFAULT_TOOL_SPECS = (
     ToolSpec(
         name="data_coverage",
-        description="List available sales and refund dates, latest inventory date, and currencies for this organization.",
+        description="List available sales/refund dates, overall reporting dates including recorded expenses, latest inventory date, and currencies for this organization.",
         input_model=DataCoverageInput,
         allowed_roles=ALL_ANALYTICS_ROLES,
         execute=_run_data_coverage,
@@ -153,14 +153,14 @@ DEFAULT_TOOL_SPECS = (
     ),
     ToolSpec(
         name="profit_summary",
-        description="Summarize net sales after refunds and cost of goods sold after reversing captured cost for explicitly restocked quantities, by currency and UTC date window.",
+        description="Summarize net sales after refunds, adjusted cost of goods sold after restock reversals, gross profit, and operating profit after source-recorded expenses. Currency totals stay separate.",
         input_model=DateWindowInput,
         allowed_roles=ALL_ANALYTICS_ROLES,
         execute=_run_profit_summary,
     ),
     ToolSpec(
         name="profit_trend",
-        description="Return daily net sales after refunds and cost of goods sold after restock reversals, by currency for a UTC date window.",
+        description="Return daily net sales after refunds, adjusted cost of goods sold, gross profit, and operating profit after recorded expenses, by currency.",
         input_model=DateWindowInput,
         allowed_roles=ALL_ANALYTICS_ROLES,
         execute=_run_profit_trend,
@@ -344,6 +344,12 @@ def _safe_result_summary(result: ToolResult) -> dict[str, Any]:
             if result.sales_start_date
             else None,
             "sales_end_date": result.sales_end_date.isoformat() if result.sales_end_date else None,
+            "reporting_start_date": result.reporting_start_date.isoformat()
+            if result.reporting_start_date
+            else None,
+            "reporting_end_date": result.reporting_end_date.isoformat()
+            if result.reporting_end_date
+            else None,
             "inventory_as_of": result.inventory_as_of.isoformat()
             if result.inventory_as_of
             else None,

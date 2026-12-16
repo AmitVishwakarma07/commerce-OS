@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   exportSalesCsv,
   exportRefundsCsv,
+  exportExpensesCsv,
   getCoverage,
   getDashboardData,
   getSalesSummary,
@@ -17,6 +18,7 @@ import { useCommerceAuth } from "./useCommerceAuth"
 import { ProductImportPanel } from "./ProductImportPanel"
 import { SalesImportPanel } from "./SalesImportPanel"
 import { RefundImportPanel } from "./RefundImportPanel"
+import { ExpenseImportPanel } from "./ExpenseImportPanel"
 import { InventoryImportPanel } from "./InventoryImportPanel"
 import { InventoryStocktakePanel } from "./InventoryStocktakePanel"
 import { CustomerPanel } from "./CustomerPanel"
@@ -189,6 +191,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [exportingRefunds, setExportingRefunds] = useState(false)
+  const [exportingExpenses, setExportingExpenses] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [analystAnswer, setAnalystAnswer] = useState<AnalystAnswer | null>(null)
@@ -247,7 +250,7 @@ function App() {
         const available = await getCoverage(credentials, controller.signal)
         if (controller.signal.aborted) return
         setCoverage(available)
-        if (!available.sales_start_date || !available.sales_end_date) {
+        if (!available.reporting_start_date || !available.reporting_end_date) {
           setLoading(false)
           return
         }
@@ -255,13 +258,13 @@ function App() {
           (organization) => organization.organization_id === identity.organizationId,
         )?.reporting_timezone ?? "UTC"
         const today = currentDateInTimezone(reportingTimezone)
-        const end = available.sales_end_date < today ? available.sales_end_date : today
-        if (end < available.sales_start_date) {
+        const end = available.reporting_end_date < today ? available.reporting_end_date : today
+        if (end < available.reporting_start_date) {
           setLoading(false)
-          setError("No sales are available up to today in this workspace's reporting time zone.")
+          setError("No recorded activity is available up to today in this workspace's reporting time zone.")
           return
         }
-        const start = [available.sales_start_date, shiftDate(end, -29)].sort().at(-1)!
+        const start = [available.reporting_start_date, shiftDate(end, -29)].sort().at(-1)!
         setStartDate(start)
         setEndDate(end)
         const range = { start, end }
@@ -357,9 +360,32 @@ function App() {
     }
   }
 
+  async function downloadExpenseReport() {
+    const exportStart = report?.summary.start_date
+    const exportEnd = report?.summary.end_date
+    if (!exportStart || !exportEnd || exportingExpenses) return
+    setExportingExpenses(true)
+    setExportError(null)
+    try {
+      const blob = await exportExpensesCsv(exportStart, exportEnd, credentials)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `commerceos-expenses-${exportStart}-to-${exportEnd}.csv`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Could not export the expense ledger.")
+    } finally {
+      setExportingExpenses(false)
+    }
+  }
+
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!coverage?.sales_end_date || !startDate || !endDate) return
+    if (!coverage?.reporting_end_date || !startDate || !endDate) return
     if (startDate > endDate) {
       setError("Start date must be on or before end date.")
       return
@@ -369,7 +395,7 @@ function App() {
       setError("The reporting period cannot include future dates.")
       return
     }
-    if (startDate < (coverage.sales_start_date ?? startDate) || endDate > (coverage.sales_end_date ?? endDate)) {
+    if (startDate < (coverage.reporting_start_date ?? startDate) || endDate > (coverage.reporting_end_date ?? endDate)) {
       setError("Choose dates inside the available data period.")
       return
     }
@@ -378,14 +404,14 @@ function App() {
   }
 
   function applyPreset(preset: 7 | 30 | 90 | "all" | "current-month" | "previous-month" | "year-to-date") {
-    if (!coverage?.sales_start_date || !coverage.sales_end_date) return
+    if (!coverage?.reporting_start_date || !coverage.reporting_end_date) return
     const timezone = activeOrganization?.reporting_timezone ?? "UTC"
     const today = currentDateInTimezone(timezone)
-    const end = coverage.sales_end_date < today ? coverage.sales_end_date : today
+    const end = coverage.reporting_end_date < today ? coverage.reporting_end_date : today
     let start: string
     let presetEnd = end
     if (preset === "all") {
-      start = coverage.sales_start_date
+      start = coverage.reporting_start_date
     } else if (preset === "current-month") {
       start = monthStart(today)
     } else if (preset === "previous-month") {
@@ -397,7 +423,7 @@ function App() {
     } else {
       start = shiftDate(end, -(preset - 1))
     }
-    if (start < coverage.sales_start_date) start = coverage.sales_start_date
+    if (start < coverage.reporting_start_date) start = coverage.reporting_start_date
     if (presetEnd > end) presetEnd = end
     if (presetEnd < start) {
       setError("There is no data available for that reporting period.")
@@ -413,9 +439,9 @@ function App() {
   const activeOrganization = identity.organizations.find(
     (organization) => organization.organization_id === identity.organizationId,
   )
-  const maxReportDate = coverage?.sales_end_date
-    ? (coverage.sales_end_date < currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC")
-      ? coverage.sales_end_date
+  const maxReportDate = coverage?.reporting_end_date
+    ? (coverage.reporting_end_date < currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC")
+      ? coverage.reporting_end_date
       : currentDateInTimezone(activeOrganization?.reporting_timezone ?? "UTC"))
     : undefined
 
@@ -468,6 +494,7 @@ function App() {
             <nav className="side-nav" aria-label="Workspace management">
               <a className="nav-item" href="#customers"><Glyph name="customers" /><span>Customers</span></a>
               <a className="nav-item" href="#refunds"><Glyph name="sales" /><span>Refunds</span></a>
+              <a className="nav-item" href="#expenses"><Glyph name="sales" /><span>Expenses</span></a>
             <a className="nav-item" href="#team"><Glyph name="customers" /><span>Team</span></a>
               {activeOrganization?.role === "owner" && (
                 <a className="nav-item" href="#workspace-settings"><Glyph name="spark" /><span>Settings</span></a>
@@ -537,24 +564,29 @@ function App() {
               <button type="button" onClick={() => applyPreset("all")}>All data</button>
             </div>
             <form className="date-form" onSubmit={applyRange}>
-              <label className="date-input"><span>From</span><input aria-label="Start date" type="date" value={startDate} min={coverage?.sales_start_date ?? undefined} max={endDate || maxReportDate} onChange={(event) => setStartDate(event.target.value)} /></label>
+              <label className="date-input"><span>From</span><input aria-label="Start date" type="date" value={startDate} min={coverage?.reporting_start_date ?? undefined} max={endDate || maxReportDate} onChange={(event) => setStartDate(event.target.value)} /></label>
               <span className="date-arrow">→</span>
-              <label className="date-input"><span>To</span><input aria-label="End date" type="date" value={endDate} min={startDate || coverage?.sales_start_date || undefined} max={maxReportDate} onChange={(event) => setEndDate(event.target.value)} /></label>
-              <button className="apply-button" type="submit" disabled={loading || !coverage?.sales_end_date}>Apply</button>
+              <label className="date-input"><span>To</span><input aria-label="End date" type="date" value={endDate} min={startDate || coverage?.reporting_start_date || undefined} max={maxReportDate} onChange={(event) => setEndDate(event.target.value)} /></label>
+              <button className="apply-button" type="submit" disabled={loading || !coverage?.reporting_end_date}>Apply</button>
               <button className="export-button" type="button" onClick={() => void downloadSalesReport()} disabled={loading || exporting || !report}>
                 {exporting ? "Exporting…" : "Export CSV"}
               </button>
               <button className="export-button" type="button" onClick={() => void downloadRefundReport()} disabled={loading || exportingRefunds || !report}>
                 {exportingRefunds ? "Exporting…" : "Export refunds"}
               </button>
+              {(activeOrganization?.role === "owner" || activeOrganization?.role === "admin") && (
+                <button className="export-button" type="button" onClick={() => void downloadExpenseReport()} disabled={loading || exportingExpenses || !report}>
+                  {exportingExpenses ? "Exporting…" : "Export expenses"}
+                </button>
+              )}
             </form>
           </section>
 
           {exportError && <div className="export-error" role="alert">{exportError}</div>}
 
-          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.sales_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of, previousPeriod({ start: startDate, end: endDate }, coverage.sales_start_date)) : window.location.reload()}>Retry</button></div>}
+          {error && <div className="error-banner" role="alert"><span>{error}</span><button type="button" onClick={() => coverage?.reporting_end_date ? void loadDashboard({ start: startDate, end: endDate }, coverage.inventory_as_of, previousPeriod({ start: startDate, end: endDate }, coverage.sales_start_date)) : window.location.reload()}>Retry</button></div>}
 
-          {!loading && !error && coverage && !coverage.sales_end_date && (
+          {!loading && !error && coverage && !coverage.reporting_end_date && (
             <div className="empty-banner"><span className="empty-icon"><Glyph name="spark" /></span><div><strong>No Data Available</strong><p>{activeOrganization?.data_mode === "demo" ? "Run the synthetic seed command to load the local demo dataset." : "Import Required: upload your sales CSV to see business performance here."}</p></div></div>
           )}
 
@@ -597,9 +629,20 @@ function App() {
                 {profitMetric?.gross_margin_pct === null
                   ? "Gross margin unavailable"
                   : profitMetric
-                    ? `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(Number(profitMetric.gross_margin_pct))}% gross margin · before expenses`
+                    ? `${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 }).format(Number(profitMetric.gross_margin_pct))}% gross margin · before operating expenses`
                     : "After cost of goods sold"}
               </div>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-label">Operating expenses</span><span className="metric-icon amber"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{profitMetric ? currencyValue(profitMetric.operating_expenses, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">Source-recorded amounts in this period</div>
+            </article>
+            <article className="metric-card metric-card-primary">
+              <div className="metric-top"><span className="metric-label">Operating profit</span><span className="metric-icon purple"><Glyph name="sales" /></span></div>
+              <div className="metric-value">{profitMetric ? currencyValue(profitMetric.operating_profit, chosenCurrency) : loading ? "—" : currencyValue(0, chosenCurrency)}</div>
+              <div className="metric-caption">Gross profit minus recorded operating expenses</div>
+              <div className="metric-accent-line" />
             </article>
             <article className="metric-card">
               <div className="metric-top"><span className="metric-label">Revenue growth</span><span className="metric-icon blue"><Glyph name="sales" /></span></div>
@@ -730,6 +773,12 @@ function App() {
           />
           <RefundImportPanel
             key={`refunds-${identity.organizationId ?? "none"}`}
+            credentials={credentials}
+            enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+            onImportCommitted={refreshAfterImport}
+          />
+          <ExpenseImportPanel
+            key={`expenses-${identity.organizationId ?? "none"}`}
             credentials={credentials}
             enabled={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
             onImportCommitted={refreshAfterImport}

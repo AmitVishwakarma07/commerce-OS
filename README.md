@@ -77,7 +77,7 @@ Owners can inspect recent analyst runs and tool calls in the dashboard's Analyst
 
 ## Phase 5: gross profitability
 
-Profit analytics use each order line's cost snapshot at sale: gross profit is net sales less adjusted cost of goods sold, and gross margin is gross profit divided by positive net sales. Merchandise refunds reduce net sales on their refund date; cost reverses only for explicitly restocked quantities. Results stay separated by order currency, with no FX conversion; cost snapshots are assumed to use that same currency. This is not net or operating profit; expenses, advertising, tax, and shipping are not modeled.
+Profit analytics use each order line's cost snapshot at sale: gross profit is net sales less adjusted cost of goods sold, and gross margin is gross profit divided by positive net sales. Merchandise refunds reduce net sales on their refund date; cost reverses only for explicitly restocked quantities. Operating profit subtracts source-recorded expenses on their incurred dates. Results stay separated by currency, with no FX conversion. This is not net profit; tax treatment, advertising attribution, and shipping allocation are not inferred.
 
 ## Phase 6: analyst evaluation
 
@@ -90,13 +90,14 @@ Run `python -m commerceos.evaluation` from the repository root after the local d
 - `GET /api/v1/analytics/sales?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/sales/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads a tenant-scoped sales line report for the selected local-date range. It includes order and product references, quantities, discounts, net sales, cost snapshots, and gross profit; spreadsheet formula-like text cells are escaped.
 - `GET /api/v1/analytics/refunds/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads tenant-scoped refund lines by local refund date, including source batch and importing actor; spreadsheet formula-like text cells are escaped.
+- `GET /api/v1/analytics/expenses/export.csv?start_date=2025-03-01&end_date=2025-03-31` downloads owner/admin-only organization expense records by local incurred date, including source batch and importing actor.
 - `GET /api/v1/analytics/sales/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/profit/trend?start_date=2025-03-01&end_date=2025-03-31`
 - `GET /api/v1/analytics/products/top?start_date=2025-03-01&end_date=2025-03-31&limit=5`
 - `GET /api/v1/analytics/inventory/health?as_of=2025-03-31&lookback_days=30`
 
-Gross sales means line item price times quantity for completed orders. Net sales subtract line discounts and merchandise refunds processed in the selected period; tax, shipping, and operating expenses are excluded. Sold units and order counts remain gross. Explicitly restocked refund quantities reverse captured cost of goods sold, but do not change inventory; inventory availability comes from physical snapshots. Days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Date boundaries and coverage use the organization's reporting time zone; stored timestamps remain UTC. Future-dated orders, refunds, and inventory are excluded from reports, and sales/refund CSV imports reject future timestamps.
+Gross sales means line item price times quantity for completed orders. Net sales subtract line discounts and merchandise refunds processed in the selected period; tax and shipping are excluded from net sales. Sold units and order counts remain gross. Explicitly restocked refund quantities reverse captured cost of goods sold, but do not change inventory; inventory availability comes from physical snapshots. Operating profit is gross profit less source-recorded expenses on their incurred dates, without estimating or allocating expenses. Days of cover uses completed units sold during the requested lookback window. Incoming stock is reported but not counted as available. Date boundaries and coverage use the organization's reporting time zone; stored timestamps remain UTC. Future-dated orders, refunds, expenses, and inventory are excluded from reports, and sales/refund/expense CSV imports reject future timestamps.
 
 ## Identity, workspaces, and tenant access
 
@@ -156,6 +157,16 @@ RET-2001,POS-1001,2025-04-04T13:20:00+05:30,SKU-TEE-001,1,1,749.00
 ```
 
 `refund_amount` is the merchandise amount in the order currency, after discounts, and excludes tax and shipping. A refund reference can span multiple lines for the same order. Cumulative refunded quantity cannot exceed sold quantity, cumulative restocked quantity cannot exceed refunded quantity, and cumulative refund amount cannot exceed the original discounted line total. Refund dates must include a timezone and cannot precede the order. Refunds are reported on their processing date; they do not rewrite original order periods. Only restocked quantities reverse captured product cost. Inventory is never automatically increased; record a physical count through an inventory snapshot or stocktake. API routes are `GET /api/v1/imports/refunds/history`, `GET /api/v1/imports/refunds/transactions`, and `POST /api/v1/imports/refunds/preview?store_id=...` / `POST /api/v1/imports/refunds/commit?store_id=...`. The `0015_refund_ledger` migration must be applied first.
+
+Owners and admins can also import source-recorded operating expenses. Expenses are organization-level because the current product has no reliable store-allocation rule; each entry remains in its provided currency and affects operating profit on its incurred date. CommerceOS does not estimate missing expenses or allocate them to products. The UTF-8 CSV uses:
+
+```csv
+expense_ref,incurred_at,currency,category,description,amount
+EXP-3001,2025-04-05T12:00:00+05:30,INR,advertising,Search campaign,2500.00
+EXP-3002,2025-04-05T13:15:00+05:30,USD,software,Monthly subscription,19.00
+```
+
+Expense references must be unique within the organization. Currency is a three-letter code, category is normalized for grouping, and amount must be nonzero; negative source entries can record credits or corrections without editing prior audit rows. Dates must include a timezone and cannot be in the future. Files use preview/commit, row and size limits, atomic writes, actor/source-hash audit records, and exact-file idempotence. Expense history, transaction details, imports, and CSV export require an owner or admin role. Routes are `GET /api/v1/imports/expenses/history`, `GET /api/v1/imports/expenses/transactions`, `POST /api/v1/imports/expenses/preview`, `POST /api/v1/imports/expenses/commit`, and `GET /api/v1/analytics/expenses/export.csv?start_date=...&end_date=...`. Apply migration `0016_expense_ledger` before using these endpoints.
 
 Owners and admins can also append inventory snapshots for a store in their organization. The UTF-8 CSV uses one timezone-aware observation time shared by every row:
 

@@ -471,6 +471,58 @@ class RefundLine(Base):
     refund_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
 
 
+class ExpenseImportBatch(Base):
+    """Audited, append-only source files containing organization expenses."""
+
+    __tablename__ = "expense_import_batches"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "source_sha256", name="uq_expense_import_source"),
+        CheckConstraint("input_rows > 0", name="ck_expense_import_input_rows_positive"),
+        CheckConstraint("expense_count > 0", name="ck_expense_import_count_positive"),
+        Index("ix_expense_import_org_created", "organization_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    user_subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    expense_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Expense(Base):
+    """A source-recorded operating expense in the organization's ledger currency."""
+
+    __tablename__ = "expenses"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "external_ref", name="uq_expenses_org_external_ref"),
+        CheckConstraint("amount != 0", name="ck_expenses_amount_nonzero"),
+        CheckConstraint("length(currency) = 3", name="ck_expenses_currency_length"),
+        CheckConstraint("currency = upper(currency)", name="ck_expenses_currency_uppercase"),
+        CheckConstraint("length(trim(category)) > 0", name="ck_expenses_category_nonempty"),
+        CheckConstraint("length(trim(external_ref)) > 0", name="ck_expenses_external_ref_nonempty"),
+        Index("ix_expenses_org_incurred", "organization_id", "incurred_at"),
+        Index("ix_expenses_org_category_currency", "organization_id", "category", "currency"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    import_batch_id: Mapped[str] = mapped_column(
+        ForeignKey("expense_import_batches.id", ondelete="RESTRICT"), nullable=False
+    )
+    external_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    incurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    category: Mapped[str] = mapped_column(String(60), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+
 class Customer(Base):
     """Organization-scoped customer identity imported from a merchant's source system."""
 

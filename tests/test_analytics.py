@@ -186,6 +186,8 @@ def test_analytics_coverage_describes_seeded_data(client):
     assert response.json() == {
         "sales_start_date": "2025-01-02",
         "sales_end_date": "2025-03-31",
+        "reporting_start_date": "2025-01-02",
+        "reporting_end_date": "2025-03-31",
         "inventory_as_of": "2025-03-31",
         "currencies": ["INR"],
     }

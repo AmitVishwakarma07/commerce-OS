@@ -18,6 +18,18 @@ from commerceos.services.customers import (
     list_customer_import_history,
     preview_customer_import,
 )
+from commerceos.services.expense_import import (
+    ExpenseImportConflictError,
+    ExpenseImportHistoryItem,
+    ExpenseImportPreview,
+    ExpenseImportResult,
+    ExpenseImportValidationError,
+    ExpenseTransactionHistoryItem,
+    commit_expense_import,
+    list_expense_import_history,
+    list_expense_transactions,
+    preview_expense_import,
+)
 from commerceos.services.inventory_import import (
     InventoryImportConflictError,
     InventoryImportHistoryItem,
@@ -84,6 +96,51 @@ class SalesImportHistoryItem(BaseModel):
     order_count: int
     line_count: int
     created_at: datetime
+
+
+@router.get("/expenses/history", response_model=list[ExpenseImportHistoryItem])
+def list_expense_csv_import_history(
+    limit: int = Query(default=10, ge=1, le=50),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> list[ExpenseImportHistoryItem]:
+    return list_expense_import_history(session, principal.organization_id, limit)
+
+
+@router.get("/expenses/transactions", response_model=list[ExpenseTransactionHistoryItem])
+def list_expense_csv_transactions(
+    limit: int = Query(default=20, ge=1, le=100),
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> list[ExpenseTransactionHistoryItem]:
+    return list_expense_transactions(session, principal.organization_id, limit)
+
+
+@router.post("/expenses/preview", response_model=ExpenseImportPreview, openapi_extra=CSV_REQUEST_BODY)
+async def preview_expense_csv_import(
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> ExpenseImportPreview:
+    content = await _read_csv_body(request)
+    return preview_expense_import(session, principal.organization_id, content)
+
+
+@router.post("/expenses/commit", response_model=ExpenseImportResult, openapi_extra=CSV_REQUEST_BODY)
+async def commit_expense_csv_import(
+    request: Request,
+    session: Session = Depends(get_session),
+    principal: Principal = Depends(require_admin),
+) -> ExpenseImportResult:
+    content = await _read_csv_body(request)
+    try:
+        return commit_expense_import(
+            session, principal.organization_id, principal.user_id, content
+        )
+    except ExpenseImportValidationError as error:
+        raise HTTPException(status_code=422, detail=error.preview.model_dump(mode="json")) from error
+    except ExpenseImportConflictError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
 
 async def _read_csv_body(request: Request) -> bytes:
